@@ -1,7 +1,8 @@
 // Logical edits only. The shared native validator remains authoritative.
-const OWNED_FEATURES = ['widget.action', 'action-pages.v1', 'script-controls.v1', 'widget.sensor', 'sensor-groups.v1'];
+const OWNED_FEATURES = ['widget.action', 'action-pages.v1', 'script-controls.v1', 'widget.sensor', 'sensor-groups.v1', 'widget.status'];
 const ACTION_FIELDS = new Set(['entity', 'name', 'icon', 'interaction', 'enabled', 'allow_stop']);
 const SENSOR_FIELDS = new Set(['entity', 'name', 'unit', 'device_class', 'group']);
+const STATUS_FIELDS = new Set(['entity', 'name', 'device_class']);
 const ENTITY = /^(script|scene|button|input_button)\.[a-z0-9_]+$/;
 const ID = /^[a-z_][a-z0-9_]{0,63}$/;
 export class DraftError extends Error {
@@ -23,6 +24,8 @@ export function normalizedDraft(document) {
     ...(doc.rooms.some(r => r.widgets.some(w => w.type === 'action')) ? ['widget.action'] : []),
     ...(doc.rooms.some(r => r.kind === 'actions') ? ['action-pages.v1'] : []),
     ...(doc.rooms.some(r => r.widgets.some(w => w.type === 'sensor')) ? ['widget.sensor'] : []),
+    ...(doc.rooms.some(r => r.widgets.some(w => w.type === 'status')) ||
+      doc.views?.some(v => v.definition.widgets.some(w => w.type === 'status')) ? ['widget.status'] : []),
     ...(doc.rooms.some(r => Object.keys(r.groups).length) ? ['sensor-groups.v1'] : []),
     ...(doc.rooms.some(r => r.widgets.some(w => w.type === 'action' && Object.hasOwn(w.settings, 'allow_stop'))) ? ['script-controls.v1'] : [])])].sort();
   return doc;
@@ -52,12 +55,17 @@ function text(value, maximum, empty = false) {
       new TextEncoder().encode(value).length > maximum) fail('text');
 }
 function feature(caps, name) { if (!caps.features.includes(name)) fail('capability'); }
-function sensorSettings(settings, caps) {
-  feature(caps, 'widget.sensor');
-  if (!caps.widget_types.includes('sensor')) fail('capability');
-  if (!settings || Object.keys(settings).some(k => !SENSOR_FIELDS.has(k))) fail('sensor_fields');
+export function supportsReading(kind, caps) {
+  return ['sensor', 'status'].includes(kind) && caps.features.includes('widget.' + kind) && caps.widget_types.includes(kind);
+}
+function readingSettings(settings, caps, kind) {
+  if (!supportsReading(kind, caps)) fail('capability');
+  const status = kind === 'status';
+  const fields = status ? STATUS_FIELDS : SENSOR_FIELDS;
+  if (!settings || Object.keys(settings).some(k => !fields.has(k))) fail('sensor_fields');
   text(settings.name, caps.limits.string_bytes);
-  if (!/^sensor\.[a-z0-9_]+$/.test(settings.entity) || settings.entity.length > 127) fail('entity');
+  const pattern = status ? /^binary_sensor\.[a-z0-9_]+$/ : /^sensor\.[a-z0-9_]+$/;
+  if (typeof settings.entity !== 'string' || !pattern.test(settings.entity) || settings.entity.length > 127) fail('entity');
   if (Object.hasOwn(settings, 'unit')) text(settings.unit, caps.limits.string_bytes, true);
   if (Object.hasOwn(settings, 'device_class')) text(settings.device_class, caps.limits.string_bytes);
   if (Object.hasOwn(settings, 'group')) {
@@ -65,9 +73,12 @@ function sensorSettings(settings, caps) {
     if (!ID.test(settings.group)) fail('group');
   }
 }
+export function editableReading(widget, caps) {
+  if (!widget || Object.keys(widget).some(k => !['id', 'type', 'settings'].includes(k))) return false;
+  try { readingSettings(widget.settings, caps, widget.type); return true; } catch { return false; }
+}
 export function editableSensor(widget, caps) {
-  if (widget?.type !== 'sensor' || Object.keys(widget).some(k => !['id', 'type', 'settings'].includes(k))) return false;
-  try { sensorSettings(widget.settings, caps); return true; } catch { return false; }
+  return widget?.type === 'sensor' && editableReading(widget, caps);
 }
 function knownGroups(room, caps) {
   for (const [id, group] of Object.entries(room.groups)) {
@@ -94,7 +105,7 @@ function actionSettings(settings, caps) {
 function knownRoom(room, caps) {
   if (!['room', 'actions'].includes(room.kind || 'room') ||
       Object.keys(room).some(k => !['id', 'name', 'kind', 'groups', 'widgets'].includes(k)) ||
-      room.widgets.some(w => !editableAction(w, caps) && !editableSensor(w, caps))) fail('opaque_room');
+      room.widgets.some(w => !editableAction(w, caps) && !editableReading(w, caps))) fail('opaque_room');
   knownGroups(room, caps);
   if (room.kind === 'actions' && (Object.keys(room.groups).length || room.widgets.some(w => w.type !== 'action'))) fail('opaque_room');
 }
@@ -220,20 +231,25 @@ export function editDraft(document, operation, caps) {
       break;
     }
     case 'move_sensor':
-    case 'delete_sensor': {
+    case 'delete_sensor':
+    case 'move_status':
+    case 'delete_status': {
+      const [verb, kind] = operation.type.split('_');
       const index = room.widgets.findIndex(w => w.id === operation.id);
-      if (index < 0 || !editableSensor(room.widgets[index], caps)) fail('opaque_sensor');
+      if (room.widgets[index]?.type !== kind || !editableReading(room.widgets[index], caps)) fail('opaque_sensor');
       knownRoom(room, caps);
       const group = room.widgets[index].settings.group;
-      if (operation.type === 'move_sensor') move(room.widgets, index, index + operation.offset);
+      if (verb === 'move') move(room.widgets, index, index + operation.offset);
       else { room.widgets.splice(index, 1); pruneGroup(room, group); }
       break;
     }
-    case 'put_sensor': {
-      sensorSettings(operation.settings, caps);
+    case 'put_sensor':
+    case 'put_status': {
+      const kind = operation.type === 'put_status' ? 'status' : 'sensor';
+      readingSettings(operation.settings, caps, kind);
       knownRoom(room, caps);
       const previous = operation.previous ? room.widgets.find(w => w.id === operation.previous) : null;
-      if (operation.previous && !editableSensor(previous, caps)) fail('opaque_sensor');
+      if (operation.previous && (previous?.type !== kind || !editableReading(previous, caps))) fail('opaque_sensor');
       const target = doc.rooms.find(r => r.id === operation.target);
       if (!target) fail('missing');
       knownRoom(target, caps);
@@ -254,7 +270,7 @@ export function editDraft(document, operation, caps) {
       const oldIndex = previous ? room.widgets.indexOf(previous) : -1;
       if (previous) { room.widgets.splice(oldIndex, 1); pruneGroup(room, previous.settings.group); }
       if (group) Object.defineProperty(target.groups, group, {value:definition, enumerable:true, writable:true, configurable:true});
-      const widget = {id, type:'sensor', settings:structuredClone(operation.settings)};
+      const widget = {id, type:kind, settings:structuredClone(operation.settings)};
       if (previous && target === room) target.widgets.splice(oldIndex, 0, widget); else target.widgets.push(widget);
       break;
     }

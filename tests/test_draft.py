@@ -33,6 +33,46 @@ class SensorDraftTests(unittest.TestCase):
         return {"type":"put_sensor", "room":"room", "target":"room", "id":id,
                 "settings":{"entity":entity, "name":"Temperature", **settings}}
 
+    def status(self, **settings):
+        return {"type":"put_status", "room":"room", "target":"room", "id":"plug_problem",
+                "settings":{"entity":"binary_sensor.plug_problem", "name":"Plug fault",
+                            "device_class":"problem", **settings}}
+
+    def test_binary_status_edit_move_delete_and_shared_geometry(self):
+        add = self.status()
+        report = self.run_edits(self.sensor(), add, {"type":"move_status", "room":"room", "id":"plug_problem", "offset":-1})
+        self.assertEqual(report["errors"], [])
+        doc = report["document"]
+        self.assertEqual(doc["rooms"][0]["widgets"][0]["type"], "status")
+        self.assertIn("widget.status", doc["requires"])
+        self.assertEqual(report["plans"][0]["height"], validate_document(doc)["room_content_height"]["room"])
+        move = self.status(name="Outlet fault")
+        move.update(previous="plug_problem", id="ignored", target="empty")
+        report = self.run_edits(move, document=doc)
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(report["document"]["rooms"][2]["widgets"][0],
+                         {"id":"plug_problem", "type":"status", "settings":move["settings"]})
+        report = self.run_edits({"type":"delete_status", "room":"empty", "id":"plug_problem"}, document=report["document"])
+        self.assertEqual(report["errors"], [])
+        self.assertNotIn("widget.status", report["document"]["requires"])
+
+    def test_status_requires_inventory_and_stays_read_only_without_support(self):
+        doc = self.run_edits(self.status())["document"]
+        for field, value in (("features", "widget.status"), ("widget_types", "status")):
+            caps = deepcopy(self.caps)
+            caps[field].remove(value)
+            self.assertEqual(self.run_edits(self.status(), caps=caps)["errors"], ["capability"])
+            report = self.run_edits({"type":"delete_status", "room":"room", "id":"plug_problem"}, document=doc, caps=caps)
+            self.assertEqual(report["errors"], ["opaque_sensor"])
+            self.assertEqual(report["document"], doc)
+        for settings, error in (({"entity":"switch.plug"}, "entity"), ({"entity":"sensor.power"}, "entity"),
+                                ({"group":"air"}, "sensor_fields"), ({"unit":"kWh"}, "sensor_fields")):
+            self.assertEqual(self.run_edits(self.status(**settings))["errors"], [error])
+        self.assertEqual(self.run_edits({**self.status(), "target":"actions"})["errors"], ["sensor_page"])
+        self.assertEqual(self.run_edits(self.status(), self.status())["errors"], ["duplicate"])
+        self.caps["limits"]["entity_bindings"] = 3
+        self.assertEqual(self.run_edits(self.status())["errors"], ["binding_limit"])
+
     def test_named_and_unnamed_groups_stable_ids_and_cross_room_move(self):
         temperature = self.sensor(group="comfort", unit="\u00b0C", device_class="temperature")
         humidity = self.sensor("humidity", "sensor.bedroom_humidity", group="comfort", unit="%", device_class="humidity")

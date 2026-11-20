@@ -1,5 +1,10 @@
 # Shared Core Roadmap
 
+Development 0.1.3 adds shared draft editing for the existing `widget.status`
+family. It requires both the feature and the widget inventory entry, reuses
+standalone reading geometry and binding budgets, and accepts `binary_sensor.*`
+placements on ordinary rooms only. No schema, protocol or device changes.
+
 ## Immediate Scope (2026-11-17)
 
 Reuse HA administrator authorization, the existing panel access credential and
