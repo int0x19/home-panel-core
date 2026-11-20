@@ -21,7 +21,7 @@ that those cases cannot silently skip. No browser is required by core tests.
 python -m venv .venv
 .venv/bin/python -m pip install setuptools wheel
 .venv/bin/python -m pip wheel --no-deps --no-build-isolation --wheel-dir dist .
-.venv/bin/python -m pip install --no-deps dist/home_panel_core-0.1.2-py3-none-any.whl
+.venv/bin/python -m pip install --no-deps dist/home_panel_core-0.1.3-py3-none-any.whl
 .venv/bin/python -m unittest discover -s tests -v
 # Optional loopback HTTP tests:
 .venv/bin/python -m pip install '.[http]'
@@ -38,6 +38,10 @@ for downstream acceptance. Its fixed IDs/key are test fixtures, not credentials.
 The firmware repository retains native C++/LVGL cross-language acceptance.
 
 ## Compatibility
+
+Development 0.1.3 makes existing `binary_sensor.*` status widgets editable in
+shared drafts when the target advertises `widget.status`. The JSON schema and
+transport are unchanged.
 
 Core 0.1.2 adds [shared numeric-sensor/group edits](docs/SENSOR_DRAFT.md),
 including mixed-row fit guards. It keeps schema/protocol v1, does not advertise
@@ -66,8 +70,8 @@ history is the subtree of `custom_components/home_panel/panel_config`; earlier
 history before those models moved from scripts remains in the firmware repo.
 The shared JS and synthetic acceptance fixtures were transferred in this split.
 The public GitHub origin is `https://github.com/int0x19/home-panel-core.git`.
-Core 0.1.1 is bundled in published HA release 0.1.1; local development toward
-0.1.2 is not yet a published release. No PyPI publication is required.
+Published HA 0.1.1 and 0.1.2 bundle their corresponding core versions.
+Development 0.1.3 is local. No PyPI publication is required.
 
 ## GitHub Distribution
 
