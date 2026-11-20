@@ -11,7 +11,9 @@ its administrator/per-panel gate. Discard and backup staging now use the same
 gate and exact flash checks. Installed HA 0.1.2 and the physical panel passed
 Send, Discard, Recover and separate Apply for the display-only readings
 profile. Exact readback confirmed Active 75 and former Active 56 as Backup.
-Next verify changing one numeric-sensor binding through the same workflow.
+One live numeric-sensor rebinding through that workflow also passed:
+Active 77 matched the checked JSON and the new source returned a value.
+Next verify migrating one working room's supported readings.
 Keep imported-base/session/generation/digest conflicts, validation
 and no automatic replay. Persistent multi-controller ownership/scoped-key
 handover is deferred, not a prerequisite for this single-HA workflow. Its
