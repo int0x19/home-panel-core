@@ -13,7 +13,10 @@ Send, Discard, Recover and separate Apply for the display-only readings
 profile. Exact readback confirmed Active 75 and former Active 56 as Backup.
 One live numeric-sensor rebinding through that workflow also passed:
 Active 77 matched the checked JSON and the new source returned a value.
-Next verify migrating one working room's supported readings.
+The working Kitchen readings group also passed through installed HA as
+Active 78, with both live values on the panel. Firmware work next reuses
+the live header data and System navigation in runtime rooms; no core
+protocol or package change is needed for that step.
 Keep imported-base/session/generation/digest conflicts, validation
 and no automatic replay. Persistent multi-controller ownership/scoped-key
 handover is deferred, not a prerequisite for this single-HA workflow. Its
