@@ -70,8 +70,10 @@ history is the subtree of `custom_components/home_panel/panel_config`; earlier
 history before those models moved from scripts remains in the firmware repo.
 The shared JS and synthetic acceptance fixtures were transferred in this split.
 The public GitHub origin is `https://github.com/int0x19/home-panel-core.git`.
-Published HA 0.1.1 and 0.1.2 bundle their corresponding core versions.
-Development 0.1.3 is local. No PyPI publication is required.
+Published HA 0.1.1, 0.1.2 and 0.1.3 bundle their corresponding core versions.
+The [HA 0.1.3 release](https://github.com/int0x19/home-panel-ha/releases/tag/0.1.3)
+contains the exact Core commit pinned in its `core-source.json`.
+No separate PyPI publication is required.
 
 ## GitHub Distribution
 
