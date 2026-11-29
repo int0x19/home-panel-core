@@ -11,6 +11,7 @@ from home_panel_core import (HTTPResponse, IdentityMismatch, OutcomeUnknown, Pan
 from home_panel_core.protocol import API, LIGHT_READBACK_WRITE, RuntimeSnapshot, json_object
 from home_panel_core.candidate import _model
 from home_panel_core.json_codec import encode_document
+from home_panel_core.runtime_model.panel_runtime import validate_document
 from home_panel_core.testing import DEVICE_ID, TOKEN, STATUS, DOCUMENT, PILOT_FEATURES, FakeTransport, capability_document, response, metadata
 
 class ProtocolTests(unittest.TestCase):
@@ -54,6 +55,16 @@ class ProtocolTests(unittest.TestCase):
         data = encode_document(doc)
         self.assertEqual(_model(data, snapshot), (doc["revision"], hashlib.sha256(data).hexdigest()))
         self.assertEqual(_model(encode_document(DOCUMENT), snapshot)[0], DOCUMENT["revision"])
+        budget = validate_document(doc)["bindings"] - 4
+        for limit in (budget, budget - 1):
+            constrained = deepcopy(value)
+            constrained["limits"].update(entity_bindings=limit, subscriptions=limit)
+            limited = RuntimeSnapshot(snapshot.status, RuntimeCapabilities.parse(constrained))
+            if limit == budget:
+                self.assertEqual(_model(data, limited)[0], doc["revision"])
+            else:
+                with self.assertRaises(ValueError):
+                    _model(data, limited)
         for change in ("other", "range", "implicit-range", "duplicates", "controls", "no-placement", "marker-in-requires"):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 changed = deepcopy(doc)

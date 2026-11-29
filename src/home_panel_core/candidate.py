@@ -42,10 +42,15 @@ def _model(data, snapshot):
         # The marker is transport metadata, not a document feature.
         features = caps.features - {LIGHT_READBACK_WRITE, "widget.light"}
         light = caps.validation.read_only_light if LIGHT_READBACK_WRITE in caps.features else None
-        if light is not None:
+        requires_light = (isinstance(document, dict) and isinstance(document.get("requires"), list)
+                          and "widget.light" in document["requires"])
+        if light is not None and requires_light:
             features |= {"widget.light"}
+            # The inventory counts state + four attributes; the runtime reserves
+            # one logical binding because those attribute imports already exist.
+            limits = replace(limits, bindings=limits.bindings + 4)
         report = validate_document(document, limits=limits, supported_features=features)
-        if "widget.light" in document["requires"]:
+        if requires_light:
             settings = [widget["settings"] for room in document["rooms"] for widget in room["widgets"]
                         if widget["type"] == "light"]
             if light is None or len(settings) != 1 or {
