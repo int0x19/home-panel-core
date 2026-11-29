@@ -1,10 +1,12 @@
 # Shared Core Roadmap
 
-Development 0.1.5 adds guarded Send/Apply and backup staging for the single
+Core 0.1.5 adds guarded Send/Apply and backup staging for the single
 read-only light when the panel advertises its compiled source and a separate
 write marker. An inventory alone stays draft-only (0.1.4). The v1 wire/schema,
 compact rows and binding budget are unchanged, with no generic light
-placement or light commands. Device and integration delivery are separate.
+placement or light commands. The exact source revision `9289c48` is
+bundled in [HA 0.1.6](https://github.com/int0x19/home-panel-ha/releases/tag/0.1.6);
+no separate Core or PyPI installation is required.
 
 Development 0.1.3 adds shared draft editing for the existing `widget.status`
 family. It requires both the feature and the widget inventory entry, reuses
