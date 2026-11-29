@@ -10,6 +10,7 @@ from typing import Mapping, Protocol
 API = "/panel/runtime/api/"
 MAX_DOCUMENT_BYTES = 65536
 MAX_METADATA_BYTES = 16384
+LIGHT_READBACK_WRITE = "light-readback-write.v1"
 UINT32_MAX = 4294967295
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _NONCE = re.compile(r"[0-9a-f]{32}")
@@ -429,6 +430,8 @@ class RuntimeCapabilities:
         if validation.read_only_light is not None and (value["target"] != "esp32-readings-preview" or
                 "widget.light" in features or 1 not in schemas or not preview):
             raise ProtocolError("Unsupported read-only light profile")
+        if LIGHT_READBACK_WRITE in features and validation.read_only_light is None:
+            raise ProtocolError("Missing read-only light write profile")
         return cls(device_identifier(value.get("device_id")), nonce(value.get("session_id")), schemas,
                    features, widgets, names(value.get("room_kinds"), "room kinds", 16),
                    integer(display.get("width"), "display width", 1, 4096),

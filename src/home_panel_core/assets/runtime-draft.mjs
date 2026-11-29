@@ -102,6 +102,16 @@ export function editableLight(widget, caps) {
       !Object.entries(profile).every(([key, value]) => widget.settings[key] === value)) return false;
   try { text(widget.settings.name, caps.limits.string_bytes); return true; } catch { return false; }
 }
+export function supportsDraftWrite(document, caps) {
+  const lights = document.rooms.flatMap(room => room.widgets.filter(widget => widget.type === 'light')
+    .map(widget => [room, widget]));
+  if (!document.requires.every(feature => feature === 'widget.light' ||
+      (feature !== 'light-readback-write.v1' && caps.features.includes(feature)))) return false;
+  const requiresLight = document.requires.includes('widget.light');
+  if (!requiresLight) return lights.length === 0;
+  return caps.features.includes('light-readback-write.v1') && lights.length === 1 &&
+    (lights[0][0].kind || 'room') === 'room' && editableLight(lights[0][1], caps);
+}
 function knownGroups(room, caps) {
   for (const [id, group] of Object.entries(room.groups)) {
     feature(caps, 'sensor-groups.v1');

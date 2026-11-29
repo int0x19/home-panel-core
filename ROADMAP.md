@@ -1,8 +1,10 @@
 # Shared Core Roadmap
 
-Development 0.1.4 prepares the capability-gated draft for one compiled
-read-only light. It retains the v1 wire/schema, compact rows and binding
-budget, and does not enable generic light placement or Send/Apply.
+Development 0.1.5 adds guarded Send/Apply and backup staging for the single
+read-only light when the panel advertises its compiled source and a separate
+write marker. An inventory alone stays draft-only (0.1.4). The v1 wire/schema,
+compact rows and binding budget are unchanged, with no generic light
+placement or light commands. Device and integration delivery are separate.
 
 Development 0.1.3 adds shared draft editing for the existing `widget.status`
 family. It requires both the feature and the widget inventory entry, reuses

@@ -5,7 +5,7 @@ from dataclasses import replace
 
 from .json_codec import encode_document
 from .protocol import (
-    MAX_DOCUMENT_BYTES, UINT32_MAX, CandidateConflict, CandidateSendResult, FileInfo,
+    LIGHT_READBACK_WRITE, MAX_DOCUMENT_BYTES, UINT32_MAX, CandidateConflict, CandidateSendResult, FileInfo,
     IdentityMismatch, OutcomeUnknown, PanelError, PanelHTTPError, ProtocolError,
     RuntimeSnapshot, Source, TransportError,
 )
@@ -39,7 +39,21 @@ def _model(data, snapshot):
         ("bindings", "entity_bindings"), ("string_bytes", "string_bytes"), ("depth", "depth"), ("nodes", "nodes"))})
     try:
         document = decode_document(data, limits)
-        report = validate_document(document, limits=limits, supported_features=caps.features)
+        # The marker is transport metadata, not a document feature.
+        features = caps.features - {LIGHT_READBACK_WRITE, "widget.light"}
+        light = caps.validation.read_only_light if LIGHT_READBACK_WRITE in caps.features else None
+        if light is not None:
+            features |= {"widget.light"}
+        report = validate_document(document, limits=limits, supported_features=features)
+        if "widget.light" in document["requires"]:
+            settings = [widget["settings"] for room in document["rooms"] for widget in room["widgets"]
+                        if widget["type"] == "light"]
+            if light is None or len(settings) != 1 or {
+                key: value for key, value in settings[0].items() if key != "name"
+            } != {"entity": light.entity, "light_type": "rgb_color_temp",
+                  "min_color_temperature": light.min_color_temperature,
+                  "max_color_temperature": light.max_color_temperature}:
+                raise ValueError
         if encode_document(document) != data:
             raise ValueError
     except ValueError:

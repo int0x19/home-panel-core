@@ -8,7 +8,8 @@ import json
 import unittest
 
 from home_panel_core import (HTTPResponse, IdentityMismatch, OutcomeUnknown, PanelConfigClient, PanelHTTPError, ProtocolError, RuntimeCapabilities, RuntimeStatus, Source, TransportError)
-from home_panel_core.protocol import API, json_object
+from home_panel_core.protocol import API, LIGHT_READBACK_WRITE, RuntimeSnapshot, json_object
+from home_panel_core.candidate import _model
 from home_panel_core.json_codec import encode_document
 from home_panel_core.testing import DEVICE_ID, TOKEN, STATUS, DOCUMENT, PILOT_FEATURES, FakeTransport, capability_document, response, metadata
 
@@ -34,6 +35,41 @@ class ProtocolTests(unittest.TestCase):
         changed["features"].append("widget.light")
         with self.assertRaises(ProtocolError):
             RuntimeCapabilities.parse(changed)
+
+    def test_candidate_light_write_requires_an_exact_single_source(self):
+        fake = FakeTransport(with_capabilities=True)
+        value = capability_document(fake.state, readings=True)
+        value["runtime"]["preview_compiled"] = True
+        value["features"].append(LIGHT_READBACK_WRITE)
+        with self.assertRaises(ProtocolError):
+            RuntimeCapabilities.parse(value)
+        profile = {"entity":"light.bedroom_corner_light", "min_color_temperature":2000, "max_color_temperature":7042}
+        value["validation"]["read_only_light"] = profile
+        snapshot = RuntimeSnapshot(RuntimeStatus.parse(fake.state), RuntimeCapabilities.parse(value))
+        doc = deepcopy(DOCUMENT)
+        doc["requires"] = sorted({*doc["requires"], "widget.light"})
+        widget = {"id":"corner_light", "type":"light", "settings":{**profile, "name":"Corner Light",
+                                                                  "light_type":"rgb_color_temp"}}
+        doc["rooms"][0]["widgets"].append(widget)
+        data = encode_document(doc)
+        self.assertEqual(_model(data, snapshot), (doc["revision"], hashlib.sha256(data).hexdigest()))
+        self.assertEqual(_model(encode_document(DOCUMENT), snapshot)[0], DOCUMENT["revision"])
+        for change in ("other", "range", "implicit-range", "duplicates", "controls", "no-placement", "marker-in-requires"):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                changed = deepcopy(doc)
+                widgets = changed["rooms"][0]["widgets"]
+                settings = widgets[-1]["settings"]
+                if change == "other": settings["entity"] = "light.other"
+                elif change == "range": settings["max_color_temperature"] -= 1
+                elif change == "implicit-range": del settings["min_color_temperature"]
+                elif change == "duplicates": changed["rooms"][2]["widgets"].append(deepcopy(widget))
+                elif change == "controls": settings["interaction"] = "tap"
+                elif change == "no-placement": widgets.pop()
+                elif change == "marker-in-requires": changed["requires"].append(LIGHT_READBACK_WRITE)
+                _model(encode_document(changed), snapshot)
+        value["features"].remove(LIGHT_READBACK_WRITE)
+        with self.assertRaises(ValueError):
+            _model(data, RuntimeSnapshot(snapshot.status, RuntimeCapabilities.parse(value)))
 
     def test_current_profile_does_not_invent_management_capabilities(self):
         value = json.loads(STATUS.read_bytes())

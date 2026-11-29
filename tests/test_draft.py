@@ -52,6 +52,12 @@ class SensorDraftTests(unittest.TestCase):
         self.assertEqual(report["plans"][0]["height"], validate_document(doc)["room_content_height"]["room"])
         self.assertIn("widget.light", doc["requires"])
         self.assertNotIn("widget.light", self.caps["features"])
+        self.assertFalse(report["writable"])
+        self.caps["features"].append("light-readback-write.v1")
+        self.assertTrue(self.run_edits(document=doc)["writable"])
+        duplicate = deepcopy(doc)
+        duplicate["rooms"][2]["widgets"].append(deepcopy(doc["rooms"][0]["widgets"][0]))
+        self.assertFalse(self.run_edits(document=duplicate)["writable"])
         self.assertEqual(self.run_edits({**add, "target":"empty", "id":"duplicate"}, document=doc)["errors"], ["duplicate"])
         self.assertEqual(self.run_edits({**add, "target":"actions"})["errors"], ["sensor_page"])
         moved = self.run_edits({**add, "previous":"known_light", "target":"empty", "name":"Lamp"}, document=doc)
@@ -60,6 +66,7 @@ class SensorDraftTests(unittest.TestCase):
         removed = self.run_edits({"type":"delete_light", "room":"empty", "id":"known_light"}, document=moved["document"])
         self.assertNotIn("widget.light", removed["document"]["requires"])
         self.caps["validation"]["read_only_light"]["max_color_temperature"] = 6500
+        self.assertFalse(self.run_edits(document=doc)["writable"])
         self.assertEqual(self.run_edits({**add, "previous":"known_light"}, document=doc)["errors"], ["opaque_room"])
 
     def test_binary_status_edit_move_delete_and_shared_geometry(self):
