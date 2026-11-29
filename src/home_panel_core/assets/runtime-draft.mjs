@@ -1,10 +1,12 @@
 // Logical edits only. The shared native validator remains authoritative.
-const OWNED_FEATURES = ['widget.action', 'action-pages.v1', 'script-controls.v1', 'widget.sensor', 'sensor-groups.v1', 'widget.status'];
+const OWNED_FEATURES = ['widget.action', 'action-pages.v1', 'script-controls.v1', 'widget.sensor', 'sensor-groups.v1', 'widget.status', 'widget.light'];
 const ACTION_FIELDS = new Set(['entity', 'name', 'icon', 'interaction', 'enabled', 'allow_stop']);
 const SENSOR_FIELDS = new Set(['entity', 'name', 'unit', 'device_class', 'group']);
 const STATUS_FIELDS = new Set(['entity', 'name', 'device_class']);
 const ENTITY = /^(script|scene|button|input_button)\.[a-z0-9_]+$/;
 const ID = /^[a-z_][a-z0-9_]{0,63}$/;
+const LIGHT_ENTITY = /^light\.[a-z0-9_]+$/;
+const compact = widget => widget?.type === 'action' || widget?.type === 'light';
 export class DraftError extends Error {
   constructor(code) { super(code); this.code = code; }
 }
@@ -26,6 +28,8 @@ export function normalizedDraft(document) {
     ...(doc.rooms.some(r => r.widgets.some(w => w.type === 'sensor')) ? ['widget.sensor'] : []),
     ...(doc.rooms.some(r => r.widgets.some(w => w.type === 'status')) ||
       doc.views?.some(v => v.definition.widgets.some(w => w.type === 'status')) ? ['widget.status'] : []),
+    ...(doc.rooms.some(r => r.widgets.some(w => w.type === 'light')) ||
+      doc.views?.some(v => v.definition.widgets.some(w => w.type === 'light')) ? ['widget.light'] : []),
     ...(doc.rooms.some(r => Object.keys(r.groups).length) ? ['sensor-groups.v1'] : []),
     ...(doc.rooms.some(r => r.widgets.some(w => w.type === 'action' && Object.hasOwn(w.settings, 'allow_stop'))) ? ['script-controls.v1'] : [])])].sort();
   return doc;
@@ -80,6 +84,24 @@ export function editableReading(widget, caps) {
 export function editableSensor(widget, caps) {
   return widget?.type === 'sensor' && editableReading(widget, caps);
 }
+export function readOnlyLight(caps) {
+  const light = caps?.validation?.read_only_light;
+  if (!light || typeof light !== 'object' || Object.keys(light).length !== 3 ||
+      typeof light.entity !== 'string' || light.entity.length > 127 || !LIGHT_ENTITY.test(light.entity) ||
+      !Number.isInteger(light.min_color_temperature) || !Number.isInteger(light.max_color_temperature) ||
+      light.min_color_temperature < 1 || light.min_color_temperature >= light.max_color_temperature ||
+      light.max_color_temperature > 0x7fffffff) return null;
+  const {entity, min_color_temperature, max_color_temperature} = light;
+  return {entity, light_type:'rgb_color_temp', min_color_temperature, max_color_temperature};
+}
+export function editableLight(widget, caps) {
+  const profile = readOnlyLight(caps);
+  if (!profile || widget?.type !== 'light' || !widget.settings ||
+      Object.keys(widget).some(k => !['id', 'type', 'settings'].includes(k)) ||
+      Object.keys(widget.settings).length !== 5 ||
+      !Object.entries(profile).every(([key, value]) => widget.settings[key] === value)) return false;
+  try { text(widget.settings.name, caps.limits.string_bytes); return true; } catch { return false; }
+}
 function knownGroups(room, caps) {
   for (const [id, group] of Object.entries(room.groups)) {
     feature(caps, 'sensor-groups.v1');
@@ -105,7 +127,7 @@ function actionSettings(settings, caps) {
 function knownRoom(room, caps) {
   if (!['room', 'actions'].includes(room.kind || 'room') ||
       Object.keys(room).some(k => !['id', 'name', 'kind', 'groups', 'widgets'].includes(k)) ||
-      room.widgets.some(w => !editableAction(w, caps) && !editableReading(w, caps))) fail('opaque_room');
+      room.widgets.some(w => !editableAction(w, caps) && !editableReading(w, caps) && !editableLight(w, caps))) fail('opaque_room');
   knownGroups(room, caps);
   if (room.kind === 'actions' && (Object.keys(room.groups).length || room.widgets.some(w => w.type !== 'action'))) fail('opaque_room');
 }
@@ -139,9 +161,9 @@ export function roomPlan(document, room, caps) {
         heights.push(s.sensor_group_height);
       }
       members.forEach(index => consumed.add(index));
-    } else if (widget.type === 'action') {
+    } else if (compact(widget)) {
       let count = 1;
-      while (count < s.light_tile_columns && room.widgets[i + count]?.type === 'action') count++;
+      while (count < s.light_tile_columns && compact(room.widgets[i + count])) count++;
       for (let offset = 1; offset < count; offset++) consumed.add(i + offset);
       heights.push(s.light_card_height);
     } else heights.push(s.entity_card_height);
@@ -160,7 +182,7 @@ export function assertDraftBudget(doc, caps) {
   for (const room of doc.rooms) {
     const plan = roomPlan(doc, room, caps);
     if (!plan) { pages++; continue; }
-    if (!capacity && room.widgets.some(w => w.type === 'action')) fail('geometry');
+    if (!capacity && room.widgets.some(compact)) fail('geometry');
     if (room.kind !== 'actions' && plan.height > plan.available) fail('room_full');
     pages += plan.pages;
   }
@@ -233,14 +255,40 @@ export function editDraft(document, operation, caps) {
     case 'move_sensor':
     case 'delete_sensor':
     case 'move_status':
-    case 'delete_status': {
+    case 'delete_status':
+    case 'move_light':
+    case 'delete_light': {
       const [verb, kind] = operation.type.split('_');
       const index = room.widgets.findIndex(w => w.id === operation.id);
-      if (room.widgets[index]?.type !== kind || !editableReading(room.widgets[index], caps)) fail('opaque_sensor');
+      if (room.widgets[index]?.type !== kind ||
+          !(kind === 'light' ? editableLight(room.widgets[index], caps) : editableReading(room.widgets[index], caps))) fail('opaque_sensor');
       knownRoom(room, caps);
       const group = room.widgets[index].settings.group;
       if (verb === 'move') move(room.widgets, index, index + operation.offset);
       else { room.widgets.splice(index, 1); pruneGroup(room, group); }
+      break;
+    }
+    case 'put_light': {
+      const profile = readOnlyLight(caps);
+      if (!profile) fail('capability');
+      text(operation.name, caps.limits.string_bytes);
+      knownRoom(room, caps);
+      const previous = operation.previous ? room.widgets.find(w => w.id === operation.previous) : null;
+      if (operation.previous && !editableLight(previous, caps)) fail('opaque_sensor');
+      const target = doc.rooms.find(r => r.id === operation.target);
+      if (!target) fail('missing');
+      knownRoom(target, caps);
+      if (target.kind === 'actions') fail('sensor_page');
+      const id = previous?.id || operation.id;
+      if (!ID.test(id)) fail('identity');
+      if (doc.rooms.some(r => r.widgets.some(w => w !== previous && w.type === 'light')) ||
+          target.widgets.some(w => w !== previous && (w.id === id || w.settings.entity === profile.entity))) fail('duplicate');
+      const widget = {id, type:'light', settings:{name:operation.name, ...profile}};
+      if (previous && target === room) room.widgets.splice(room.widgets.indexOf(previous), 1, widget);
+      else {
+        if (previous) room.widgets.splice(room.widgets.indexOf(previous), 1);
+        target.widgets.push(widget);
+      }
       break;
     }
     case 'put_sensor':

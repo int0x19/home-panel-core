@@ -1,5 +1,9 @@
 # Shared Core Roadmap
 
+Development 0.1.4 prepares the capability-gated draft for one compiled
+read-only light. It retains the v1 wire/schema, compact rows and binding
+budget, and does not enable generic light placement or Send/Apply.
+
 Development 0.1.3 adds shared draft editing for the existing `widget.status`
 family. It requires both the feature and the widget inventory entry, reuses
 standalone reading geometry and binding budgets, and accepts `binary_sensor.*`

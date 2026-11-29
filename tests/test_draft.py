@@ -38,6 +38,30 @@ class SensorDraftTests(unittest.TestCase):
                 "settings":{"entity":"binary_sensor.plug_problem", "name":"Plug fault",
                             "device_class":"problem", **settings}}
 
+    def test_light_uses_only_negotiated_profile_and_counts_as_a_compact_tile(self):
+        add = {"type":"put_light", "room":"room", "target":"room", "id":"known_light", "name":"Corner Light"}
+        self.assertEqual(self.run_edits(add)["errors"], ["capability"])
+        self.caps["validation"]["read_only_light"] = {
+            "entity":"light.bedroom_corner_light", "min_color_temperature":2000, "max_color_temperature":7042}
+        report = self.run_edits(add)
+        self.assertEqual(report["errors"], [])
+        doc = report["document"]
+        self.assertEqual(doc["rooms"][0]["widgets"][0]["settings"], {
+            "name":"Corner Light", "entity":"light.bedroom_corner_light", "light_type":"rgb_color_temp",
+            "min_color_temperature":2000, "max_color_temperature":7042})
+        self.assertEqual(report["plans"][0]["height"], validate_document(doc)["room_content_height"]["room"])
+        self.assertIn("widget.light", doc["requires"])
+        self.assertNotIn("widget.light", self.caps["features"])
+        self.assertEqual(self.run_edits({**add, "target":"empty", "id":"duplicate"}, document=doc)["errors"], ["duplicate"])
+        self.assertEqual(self.run_edits({**add, "target":"actions"})["errors"], ["sensor_page"])
+        moved = self.run_edits({**add, "previous":"known_light", "target":"empty", "name":"Lamp"}, document=doc)
+        self.assertEqual(moved["errors"], [])
+        self.assertEqual(moved["document"]["rooms"][2]["widgets"][0]["id"], "known_light")
+        removed = self.run_edits({"type":"delete_light", "room":"empty", "id":"known_light"}, document=moved["document"])
+        self.assertNotIn("widget.light", removed["document"]["requires"])
+        self.caps["validation"]["read_only_light"]["max_color_temperature"] = 6500
+        self.assertEqual(self.run_edits({**add, "previous":"known_light"}, document=doc)["errors"], ["opaque_room"])
+
     def test_binary_status_edit_move_delete_and_shared_geometry(self):
         add = self.status()
         report = self.run_edits(self.sensor(), add, {"type":"move_status", "room":"room", "id":"plug_problem", "offset":-1})

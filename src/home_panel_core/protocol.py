@@ -308,12 +308,32 @@ class RuntimeStatus:
 
 
 @dataclass(frozen=True)
+class ReadOnlyLight:
+    entity: str
+    min_color_temperature: int
+    max_color_temperature: int
+
+    @classmethod
+    def parse(cls, value):
+        if (not isinstance(value, dict) or set(value) != {"entity", "min_color_temperature", "max_color_temperature"}
+                or not isinstance(value["entity"], str) or len(value["entity"]) > 127
+                or not re.fullmatch(r"light\.[a-z0-9_]+", value["entity"])):
+            raise ProtocolError("Invalid read-only light source")
+        minimum = integer(value["min_color_temperature"], "minimum Kelvin", 1, 0x7FFFFFFF)
+        maximum = integer(value["max_color_temperature"], "maximum Kelvin", 1, 0x7FFFFFFF)
+        if minimum >= maximum:
+            raise ProtocolError("Invalid read-only light range")
+        return cls(value["entity"], minimum, maximum)
+
+
+@dataclass(frozen=True)
 class DecoderInventory:
     action_icons: tuple[str, ...]
     interactions: tuple[str, ...]
     font_sizes: tuple[int, ...]
     layout_keys: tuple[str, ...]
     theme_keys: tuple[str, ...]
+    read_only_light: ReadOnlyLight | None = None
 
     @classmethod
     def parse(cls, value):
@@ -325,9 +345,11 @@ class DecoderInventory:
         fonts = tuple(integer(size, "font size", 1, 128) for size in fonts)
         if len(set(fonts)) != len(fonts):
             raise ProtocolError("Duplicate font size")
+        light = value.get("read_only_light")
         return cls(names(value.get("action_icons"), "action icons", 64),
                    names(value.get("interactions"), "action interactions", 16), fonts,
-                   names(value.get("layout_keys"), "layout keys"), names(value.get("theme_keys"), "theme keys"))
+                   names(value.get("layout_keys"), "layout keys"), names(value.get("theme_keys"), "theme keys"),
+                   ReadOnlyLight.parse(light) if light is not None else None)
 
 
 @dataclass(frozen=True)
@@ -403,12 +425,16 @@ class RuntimeCapabilities:
                     limits["subscriptions"] != limits["entity_bindings"] or
                     limits["views"] or limits["attention_sources"]):
                 raise ProtocolError("Inconsistent readings capability profile")
+        validation = DecoderInventory.parse(value.get("validation"))
+        if validation.read_only_light is not None and (value["target"] != "esp32-readings-preview" or
+                "widget.light" in features or 1 not in schemas or not preview):
+            raise ProtocolError("Unsupported read-only light profile")
         return cls(device_identifier(value.get("device_id")), nonce(value.get("session_id")), schemas,
                    features, widgets, names(value.get("room_kinds"), "room kinds", 16),
                    integer(display.get("width"), "display width", 1, 4096),
                    integer(display.get("height"), "display height", 1, 4096), parsed_limits,
                    boolean(value.get("limits_measured_on_device"), "measured limits flag"),
-                   DecoderInventory.parse(value.get("validation")), preview,
+                   validation, preview,
                    boolean(assets.get("inventory_complete"), "asset inventory flag"))
 
 

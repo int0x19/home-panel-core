@@ -13,6 +13,28 @@ from home_panel_core.json_codec import encode_document
 from home_panel_core.testing import DEVICE_ID, TOKEN, STATUS, DOCUMENT, PILOT_FEATURES, FakeTransport, capability_document, response, metadata
 
 class ProtocolTests(unittest.TestCase):
+    def test_optional_single_light_profile_does_not_widen_the_decoder_inventory(self):
+        value = capability_document(FakeTransport(with_capabilities=True).state, readings=True)
+        value["runtime"]["preview_compiled"] = True
+        baseline = RuntimeCapabilities.parse(value)
+        self.assertIsNone(baseline.validation.read_only_light)
+        source = {"entity": "light.bedroom_corner_light", "min_color_temperature": 2000, "max_color_temperature": 7042}
+        value["validation"]["read_only_light"] = source
+        actual = RuntimeCapabilities.parse(value)
+        self.assertEqual(actual.validation.read_only_light.entity, source["entity"])
+        self.assertEqual(actual.features, baseline.features)
+        self.assertEqual(actual.widget_types, baseline.widget_types)
+        for patch in ({"entity":"switch.test"}, {"entity":"light." + "x" * 128}, {"min_color_temperature":True},
+                      {"max_color_temperature":2000}, {"max_color_temperature":0x80000000}, {"interaction":"tap"}):
+            with self.subTest(patch=patch), self.assertRaises(ProtocolError):
+                invalid = deepcopy(value)
+                invalid["validation"]["read_only_light"] = {**source, **patch}
+                RuntimeCapabilities.parse(invalid)
+        changed = deepcopy(value)
+        changed["features"].append("widget.light")
+        with self.assertRaises(ProtocolError):
+            RuntimeCapabilities.parse(changed)
+
     def test_current_profile_does_not_invent_management_capabilities(self):
         value = json.loads(STATUS.read_bytes())
         parsed = RuntimeStatus.parse(value)
