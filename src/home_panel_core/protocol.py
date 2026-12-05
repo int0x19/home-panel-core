@@ -11,6 +11,7 @@ API = "/panel/runtime/api/"
 MAX_DOCUMENT_BYTES = 65536
 MAX_METADATA_BYTES = 16384
 LIGHT_READBACK_WRITE = "light-readback-write.v1"
+LIGHT_RUNTIME_SOURCE = "light-runtime-source.v1"
 UINT32_MAX = 4294967295
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _NONCE = re.compile(r"[0-9a-f]{32}")
@@ -314,6 +315,19 @@ class ReadOnlyLight:
     min_color_temperature: int
     max_color_temperature: int
 
+    def matches(self, settings: dict, *, runtime_source: bool) -> bool:
+        if set(settings) != {"entity", "light_type", "min_color_temperature", "max_color_temperature"}:
+            return False
+        if settings["light_type"] != "rgb_color_temp":
+            return False
+        try:
+            source = self.parse({key: value for key, value in settings.items() if key != "light_type"})
+        except ProtocolError:
+            return False
+        if source.entity == self.entity:
+            return source == self
+        return runtime_source and 1000 <= source.min_color_temperature < source.max_color_temperature <= 40000
+
     @classmethod
     def parse(cls, value):
         if (not isinstance(value, dict) or set(value) != {"entity", "min_color_temperature", "max_color_temperature"}
@@ -368,6 +382,10 @@ class RuntimeCapabilities:
     validation: DecoderInventory
     preview_compiled: bool
     assets_inventory_complete: bool
+
+    @property
+    def runtime_light_source(self) -> bool:
+        return LIGHT_RUNTIME_SOURCE in self.features
 
     @property
     def management_ready(self) -> bool:
@@ -432,6 +450,8 @@ class RuntimeCapabilities:
             raise ProtocolError("Unsupported read-only light profile")
         if LIGHT_READBACK_WRITE in features and validation.read_only_light is None:
             raise ProtocolError("Missing read-only light write profile")
+        if LIGHT_RUNTIME_SOURCE in features and LIGHT_READBACK_WRITE not in features:
+            raise ProtocolError("Missing opt-in light write profile")
         return cls(device_identifier(value.get("device_id")), nonce(value.get("session_id")), schemas,
                    features, widgets, names(value.get("room_kinds"), "room kinds", 16),
                    integer(display.get("width"), "display width", 1, 4096),

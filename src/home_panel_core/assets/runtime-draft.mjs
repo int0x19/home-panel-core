@@ -94,19 +94,35 @@ export function readOnlyLight(caps) {
   const {entity, min_color_temperature, max_color_temperature} = light;
   return {entity, light_type:'rgb_color_temp', min_color_temperature, max_color_temperature};
 }
+export function supportsRuntimeLightSource(caps) {
+  return !!readOnlyLight(caps) && caps.features.includes('light-readback-write.v1') &&
+    caps.features.includes('light-runtime-source.v1');
+}
+function matchesLightProfile(source, caps) {
+  const compiled = readOnlyLight(caps);
+  if (!compiled || !source || Object.keys(source).length !== 4 ||
+      source.light_type !== 'rgb_color_temp') return false;
+  if (source.entity === compiled.entity) {
+    return Object.entries(compiled).every(([key, value]) => source[key] === value);
+  }
+  return supportsRuntimeLightSource(caps) && typeof source.entity === 'string' &&
+    source.entity.length <= 127 && LIGHT_ENTITY.test(source.entity) &&
+    Number.isInteger(source.min_color_temperature) && Number.isInteger(source.max_color_temperature) &&
+    1000 <= source.min_color_temperature && source.min_color_temperature < source.max_color_temperature &&
+    source.max_color_temperature <= 40000;
+}
 export function editableLight(widget, caps) {
-  const profile = readOnlyLight(caps);
-  if (!profile || widget?.type !== 'light' || !widget.settings ||
-      Object.keys(widget).some(k => !['id', 'type', 'settings'].includes(k)) ||
-      Object.keys(widget.settings).length !== 5 ||
-      !Object.entries(profile).every(([key, value]) => widget.settings[key] === value)) return false;
-  try { text(widget.settings.name, caps.limits.string_bytes); return true; } catch { return false; }
+  if (widget?.type !== 'light' || !widget.settings ||
+      Object.keys(widget).some(k => !['id', 'type', 'settings'].includes(k))) return false;
+  const {name, ...source} = widget.settings;
+  if (!matchesLightProfile(source, caps)) return false;
+  try { text(name, caps.limits.string_bytes); return true; } catch { return false; }
 }
 export function supportsDraftWrite(document, caps) {
   const lights = document.rooms.flatMap(room => room.widgets.filter(widget => widget.type === 'light')
     .map(widget => [room, widget]));
   if (!document.requires.every(feature => feature === 'widget.light' ||
-      (feature !== 'light-readback-write.v1' && caps.features.includes(feature)))) return false;
+      (!['light-readback-write.v1', 'light-runtime-source.v1'].includes(feature) && caps.features.includes(feature)))) return false;
   const requiresLight = document.requires.includes('widget.light');
   if (!requiresLight) return lights.length === 0;
   return caps.features.includes('light-readback-write.v1') && lights.length === 1 &&
@@ -279,12 +295,13 @@ export function editDraft(document, operation, caps) {
       break;
     }
     case 'put_light': {
-      const profile = readOnlyLight(caps);
-      if (!profile) fail('capability');
+      if (!readOnlyLight(caps) || (operation.source !== undefined && !supportsRuntimeLightSource(caps))) fail('capability');
       text(operation.name, caps.limits.string_bytes);
       knownRoom(room, caps);
       const previous = operation.previous ? room.widgets.find(w => w.id === operation.previous) : null;
       if (operation.previous && !editableLight(previous, caps)) fail('opaque_sensor');
+      const {name, ...profile} = operation.source ?? previous?.settings ?? readOnlyLight(caps);
+      if (!matchesLightProfile(profile, caps)) fail('capability');
       const target = doc.rooms.find(r => r.id === operation.target);
       if (!target) fail('missing');
       knownRoom(target, caps);

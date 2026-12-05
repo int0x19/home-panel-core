@@ -5,7 +5,7 @@ from dataclasses import replace
 
 from .json_codec import encode_document
 from .protocol import (
-    LIGHT_READBACK_WRITE, MAX_DOCUMENT_BYTES, UINT32_MAX, CandidateConflict, CandidateSendResult, FileInfo,
+    LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, MAX_DOCUMENT_BYTES, UINT32_MAX, CandidateConflict, CandidateSendResult, FileInfo,
     IdentityMismatch, OutcomeUnknown, PanelError, PanelHTTPError, ProtocolError,
     RuntimeSnapshot, Source, TransportError,
 )
@@ -40,24 +40,22 @@ def _model(data, snapshot):
     try:
         document = decode_document(data, limits)
         # The marker is transport metadata, not a document feature.
-        features = caps.features - {LIGHT_READBACK_WRITE, "widget.light"}
+        features = caps.features - {LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, "widget.light"}
         light = caps.validation.read_only_light if LIGHT_READBACK_WRITE in caps.features else None
         requires_light = (isinstance(document, dict) and isinstance(document.get("requires"), list)
                           and "widget.light" in document["requires"])
         if light is not None and requires_light:
             features |= {"widget.light"}
-            # The inventory counts state + four attributes; the runtime reserves
-            # one logical binding because those attribute imports already exist.
+            # The document inventory counts state + four attributes; the
+            # firmware binding budget counts one logical binding per light.
             limits = replace(limits, bindings=limits.bindings + 4)
         report = validate_document(document, limits=limits, supported_features=features)
         if requires_light:
             settings = [widget["settings"] for room in document["rooms"] for widget in room["widgets"]
                         if widget["type"] == "light"]
-            if light is None or len(settings) != 1 or {
-                key: value for key, value in settings[0].items() if key != "name"
-            } != {"entity": light.entity, "light_type": "rgb_color_temp",
-                  "min_color_temperature": light.min_color_temperature,
-                  "max_color_temperature": light.max_color_temperature}:
+            if light is None or len(settings) != 1 or not light.matches(
+                    {key: value for key, value in settings[0].items() if key != "name"},
+                    runtime_source=caps.runtime_light_source):
                 raise ValueError
         if encode_document(document) != data:
             raise ValueError

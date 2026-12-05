@@ -87,6 +87,26 @@ class SensorDraftTests(unittest.TestCase):
         self.assertEqual(report["errors"], [])
         self.assertNotIn("widget.status", report["document"]["requires"])
 
+    def test_runtime_light_requires_opt_in_and_preserves_source_on_rename(self):
+        compiled = {"entity":"light.corner", "min_color_temperature":2000, "max_color_temperature":7042}
+        self.caps["validation"]["read_only_light"] = compiled
+        self.caps["features"].append("light-readback-write.v1")
+        source = {"entity":"light.selected", "light_type":"rgb_color_temp",
+                  "min_color_temperature":1700, "max_color_temperature":6500}
+        add = {"type":"put_light", "room":"room", "target":"room", "id":"light_tile", "name":"Selected"}
+        self.assertEqual(self.run_edits({**add, "source":source})["errors"], ["capability"])
+        self.caps["features"].append("light-runtime-source.v1")
+        report = self.run_edits({**add, "source":source})
+        self.assertEqual(report["errors"], [])
+        self.assertTrue(report["writable"])
+        self.assertNotIn("light-runtime-source.v1", report["document"]["requires"])
+        renamed = self.run_edits({**add, "previous":"light_tile", "name":"New name"}, document=report["document"])
+        self.assertEqual(renamed["document"]["rooms"][0]["widgets"][-1]["settings"], {**source, "name":"New name"})
+        for change in ({"min_color_temperature":999}, {"max_color_temperature":40001}, {"entity":"light.corner"}):
+            self.assertEqual(self.run_edits({**add, "source":{**source, **change}})["errors"], ["capability"])
+        self.caps["features"].remove("light-runtime-source.v1")
+        self.assertFalse(self.run_edits(document=report["document"])["writable"])
+
     def test_status_requires_inventory_and_stays_read_only_without_support(self):
         doc = self.run_edits(self.status())["document"]
         for field, value in (("features", "widget.status"), ("widget_types", "status")):

@@ -8,13 +8,44 @@ import json
 import unittest
 
 from home_panel_core import (HTTPResponse, IdentityMismatch, OutcomeUnknown, PanelConfigClient, PanelHTTPError, ProtocolError, RuntimeCapabilities, RuntimeStatus, Source, TransportError)
-from home_panel_core.protocol import API, LIGHT_READBACK_WRITE, RuntimeSnapshot, json_object
+from home_panel_core.protocol import API, LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, RuntimeSnapshot, json_object
 from home_panel_core.candidate import _model
 from home_panel_core.json_codec import encode_document
 from home_panel_core.runtime_model.panel_runtime import validate_document
 from home_panel_core.testing import DEVICE_ID, TOKEN, STATUS, DOCUMENT, PILOT_FEATURES, FakeTransport, capability_document, response, metadata
 
 class ProtocolTests(unittest.TestCase):
+    def test_runtime_light_is_bounded_and_preserves_compiled_profile(self):
+        fake = FakeTransport(with_capabilities=True)
+        value = capability_document(fake.state, readings=True)
+        value["runtime"]["preview_compiled"] = True
+        value["features"].append(LIGHT_RUNTIME_SOURCE)
+        compiled = {"entity":"light.corner", "min_color_temperature":2000, "max_color_temperature":6500}
+        value["validation"]["read_only_light"] = compiled
+        with self.assertRaises(ProtocolError):
+            RuntimeCapabilities.parse(value)
+        value["features"].append(LIGHT_READBACK_WRITE)
+        caps = RuntimeCapabilities.parse(value)
+        self.assertTrue(caps.runtime_light_source)
+        self.assertNotIn("widget.light", caps.features)
+        snapshot = RuntimeSnapshot(RuntimeStatus.parse(fake.state), caps)
+        doc = deepcopy(DOCUMENT)
+        doc["requires"] = sorted({*doc["requires"], "widget.light"})
+        settings = {"entity":"light.other", "name":"Other", "light_type":"rgb_color_temp",
+                    "min_color_temperature":1000, "max_color_temperature":40000}
+        widget = {"id":"new_light", "type":"light", "settings":settings}
+        doc["rooms"][0]["widgets"].append(widget)
+        self.assertEqual(_model(encode_document(doc), snapshot)[0], doc["revision"])
+        for change in ({"entity":"light.corner"}, {"entity":"switch.other"}, {"entity":"light." + "a"*122},
+                       {"min_color_temperature":999}, {"max_color_temperature":40001}, {"light_type":"rgb"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                altered = deepcopy(doc)
+                altered["rooms"][0]["widgets"][-1]["settings"].update(change)
+                _model(encode_document(altered), snapshot)
+        doc["requires"].append(LIGHT_RUNTIME_SOURCE)
+        with self.assertRaises(ValueError):
+            _model(encode_document(doc), snapshot)
+
     def test_optional_single_light_profile_does_not_widen_the_decoder_inventory(self):
         value = capability_document(FakeTransport(with_capabilities=True).state, readings=True)
         value["runtime"]["preview_compiled"] = True
