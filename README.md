@@ -56,9 +56,10 @@ Development Core 0.1.7 recognizes `light-mixed-sources.v1` only with both
 older light markers and the compiled profile. Send, Apply and backup staging
 then allow the compiled light and one alternate, with identical profiles
 for repeats on different room pages. Each source counts once against the
-native binding budget despite its five attributes. Without the new marker,
-the one-placement contract still applies. The browser draft editor and
-released consumer pins still use the one-placement contract.
+native binding budget despite its five attributes. The shared browser draft
+asset applies the same source, room and repeat rules while editing and
+checking write readiness. Without the new marker, the one-placement
+contract still applies. Existing releases retain their original pins.
 
 Development 0.1.3 makes existing `binary_sensor.*` status widgets editable in
 shared drafts when the target advertises `widget.status`. The JSON schema and

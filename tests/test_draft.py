@@ -107,6 +107,41 @@ class SensorDraftTests(unittest.TestCase):
         self.caps["features"].remove("light-runtime-source.v1")
         self.assertFalse(self.run_edits(document=report["document"])["writable"])
 
+    def test_mixed_light_authoring_matches_room_and_source_limits(self):
+        self.caps["validation"]["read_only_light"] = {
+            "entity": "light.corner", "min_color_temperature": 2000, "max_color_temperature": 7042}
+        self.caps["features"].extend(["light-readback-write.v1", "light-runtime-source.v1"])
+        source = {"entity": "light.selected", "light_type": "rgb_color_temp",
+                  "min_color_temperature": 1700, "max_color_temperature": 6500}
+        add = {"type": "put_light", "room": "room", "target": "room", "id": "corner", "name": "Corner"}
+        second = {**add, "id": "selected", "name": "Selected", "source": source}
+        single = self.run_edits(add)
+        self.assertIsNone(single["additions"][0])
+        self.assertEqual(self.run_edits(second, document=single["document"])["errors"], ["duplicate"])
+        self.caps["features"].append("light-mixed-sources.v1")
+        self.assertEqual(self.run_edits(document=single["document"])["additions"][0], {"source": None})
+        pair = self.run_edits(second, document=single["document"])
+        self.assertEqual(pair["errors"], [])
+        self.assertTrue(pair["writable"])
+        self.assertIsNone(pair["additions"][0])
+        self.assertEqual(pair["additions"][2]["source"]["entity"], "light.corner")
+        self.assertNotIn("light-mixed-sources.v1", pair["document"]["requires"])
+        self.assertEqual(pair["plans"][0]["height"], validate_document(pair["document"])["room_content_height"]["room"])
+        repeated = self.run_edits({**second, "target": "empty", "id": "repeat"}, document=pair["document"])
+        self.assertEqual(repeated["errors"], [])
+        self.assertTrue(repeated["writable"])
+        for operation in (
+                {**second, "target": "empty", "id": "extra", "source": {**source, "entity": "light.third"}},
+                {**second, "target": "empty", "id": "extra"},
+                {**second, "previous": "selected", "source": {**source, "min_color_temperature": 1800}},
+                {"type": "delete_light", "room": "room", "id": "corner"},
+        ):
+            with self.subTest(operation=operation):
+                self.assertEqual(self.run_edits(operation, document=repeated["document"])["errors"], ["duplicate"])
+        legacy = deepcopy(self.caps)
+        legacy["features"].remove("light-mixed-sources.v1")
+        self.assertFalse(self.run_edits(document=pair["document"], caps=legacy)["writable"])
+
     def test_status_requires_inventory_and_stays_read_only_without_support(self):
         doc = self.run_edits(self.status())["document"]
         for field, value in (("features", "widget.status"), ("widget_types", "status")):

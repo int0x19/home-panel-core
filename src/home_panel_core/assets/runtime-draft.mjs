@@ -6,6 +6,7 @@ const STATUS_FIELDS = new Set(['entity', 'name', 'device_class']);
 const ENTITY = /^(script|scene|button|input_button)\.[a-z0-9_]+$/;
 const ID = /^[a-z_][a-z0-9_]{0,63}$/;
 const LIGHT_ENTITY = /^light\.[a-z0-9_]+$/;
+const LIGHT_CAPABILITIES = ['light-readback-write.v1', 'light-runtime-source.v1', 'light-mixed-sources.v1'];
 const compact = widget => widget?.type === 'action' || widget?.type === 'light';
 export class DraftError extends Error {
   constructor(code) { super(code); this.code = code; }
@@ -95,9 +96,9 @@ export function readOnlyLight(caps) {
   return {entity, light_type:'rgb_color_temp', min_color_temperature, max_color_temperature};
 }
 export function supportsRuntimeLightSource(caps) {
-  return !!readOnlyLight(caps) && caps.features.includes('light-readback-write.v1') &&
-    caps.features.includes('light-runtime-source.v1');
+  return !!readOnlyLight(caps) && LIGHT_CAPABILITIES.slice(0, 2).every(name => caps.features.includes(name));
 }
+const supportsMixedLights = caps => supportsRuntimeLightSource(caps) && caps.features.includes(LIGHT_CAPABILITIES[2]);
 function matchesLightProfile(source, caps) {
   const compiled = readOnlyLight(caps);
   if (!compiled || !source || Object.keys(source).length !== 4 ||
@@ -118,15 +119,49 @@ export function editableLight(widget, caps) {
   if (!matchesLightProfile(source, caps)) return false;
   try { text(name, caps.limits.string_bytes); return true; } catch { return false; }
 }
+const lightPlacements = document => document.rooms.flatMap(room => room.widgets.filter(widget => widget.type === 'light')
+  .map(widget => [room, widget]));
+function lightPolicy(lights, caps) {
+  const profiles = new Map(), rooms = new Map();
+  for (const [room, widget] of lights) {
+    if ((room.kind || 'room') !== 'room' || !editableLight(widget, caps)) return false;
+    const {entity, min_color_temperature, max_color_temperature} = widget.settings;
+    const range = profiles.get(entity);
+    if (range && (range[0] !== min_color_temperature || range[1] !== max_color_temperature)) return false;
+    profiles.set(entity, [min_color_temperature, max_color_temperature]);
+    if (!rooms.has(room.id)) rooms.set(room.id, new Set());
+    const used = rooms.get(room.id);
+    if (used.has(entity)) return false;
+    used.add(entity);
+  }
+  return lights.length <= 1 || (supportsMixedLights(caps) && profiles.size === 2 && profiles.has(readOnlyLight(caps).entity));
+}
+export function lightSourceFits(document, caps, target, source, previous = null) {
+  if (!source || !target || target.kind === 'actions' || !matchesLightProfile(source, caps) ||
+      target.widgets.some(w => w !== previous && w.settings.entity === source.entity)) return false;
+  const lights = lightPlacements(document).filter(([, widget]) => widget !== previous);
+  return lightPolicy([...lights, [target, {type:'light', settings:{...source, name:'Light'}}]], caps);
+}
+export function lightAddition(document, target, caps) {
+  const compiled = readOnlyLight(caps);
+  if (!compiled || !target || target.kind === 'actions') return null;
+  const lights = lightPlacements(document);
+  if (!lights.length) return {source:compiled};
+  if (!supportsMixedLights(caps) || !lightPolicy(lights, caps)) return null;
+  for (const {name, ...source} of [compiled, ...lights.map(([, widget]) => widget.settings)]) {
+    if (lightSourceFits(document, caps, target, source)) return {source};
+  }
+  // The second source is not known yet. Let the existing catalog select it.
+  if (lights.length === 1 && lights[0][1].settings.entity === compiled.entity) return {source:null};
+  return null;
+}
 export function supportsDraftWrite(document, caps) {
-  const lights = document.rooms.flatMap(room => room.widgets.filter(widget => widget.type === 'light')
-    .map(widget => [room, widget]));
+  const lights = lightPlacements(document);
   if (!document.requires.every(feature => feature === 'widget.light' ||
-      (!['light-readback-write.v1', 'light-runtime-source.v1'].includes(feature) && caps.features.includes(feature)))) return false;
+      (!LIGHT_CAPABILITIES.includes(feature) && caps.features.includes(feature)))) return false;
   const requiresLight = document.requires.includes('widget.light');
   if (!requiresLight) return lights.length === 0;
-  return caps.features.includes('light-readback-write.v1') && lights.length === 1 &&
-    (lights[0][0].kind || 'room') === 'room' && editableLight(lights[0][1], caps);
+  return caps.features.includes(LIGHT_CAPABILITIES[0]) && lights.length > 0 && lightPolicy(lights, caps);
 }
 function knownGroups(room, caps) {
   for (const [id, group] of Object.entries(room.groups)) {
@@ -308,8 +343,7 @@ export function editDraft(document, operation, caps) {
       if (target.kind === 'actions') fail('sensor_page');
       const id = previous?.id || operation.id;
       if (!ID.test(id)) fail('identity');
-      if (doc.rooms.some(r => r.widgets.some(w => w !== previous && w.type === 'light')) ||
-          target.widgets.some(w => w !== previous && (w.id === id || w.settings.entity === profile.entity))) fail('duplicate');
+      if (target.widgets.some(w => w !== previous && w.id === id) || !lightSourceFits(doc, caps, target, profile, previous)) fail('duplicate');
       const widget = {id, type:'light', settings:{name:operation.name, ...profile}};
       if (previous && target === room) room.widgets.splice(room.widgets.indexOf(previous), 1, widget);
       else {
@@ -351,6 +385,8 @@ export function editDraft(document, operation, caps) {
     }
     default: fail('operation');
   }
+  if (supportsMixedLights(caps) && ['delete_light', 'delete_room'].includes(operation.type) &&
+      lightPolicy(lightPlacements(document), caps) && !lightPolicy(lightPlacements(doc), caps)) fail('duplicate');
   const result = normalizedDraft(doc);
   assertDraftBudget(result, caps);
   return result;

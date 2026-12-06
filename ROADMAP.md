@@ -3,8 +3,10 @@
 Development 0.1.7 negotiates `light-mixed-sources.v1` for the compiled light
 plus one alternate. Guarded writes now check source identity, per-room
 uniqueness, stable repeated profiles and exact native binding limits. The
-previous released version remains pinned in both consumers. Next share
-the bounded draft-edit rules with the HA frontend before updating pins.
+shared draft asset now applies the same rules and offers a bounded set of
+source choices. Node tests distinguish the old one-light path, a new pair,
+valid repeats and conflicting source/room edits. Existing releases retain
+their original pins.
 
 Core 0.1.5 adds guarded Send/Apply and backup staging for the single
 read-only light when the panel advertises its compiled source and a separate
