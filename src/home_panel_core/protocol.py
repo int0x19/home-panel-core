@@ -12,6 +12,7 @@ MAX_DOCUMENT_BYTES = 65536
 MAX_METADATA_BYTES = 16384
 LIGHT_READBACK_WRITE = "light-readback-write.v1"
 LIGHT_RUNTIME_SOURCE = "light-runtime-source.v1"
+LIGHT_MIXED_SOURCES = "light-mixed-sources.v1"
 UINT32_MAX = 4294967295
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _NONCE = re.compile(r"[0-9a-f]{32}")
@@ -388,6 +389,10 @@ class RuntimeCapabilities:
         return LIGHT_RUNTIME_SOURCE in self.features
 
     @property
+    def mixed_light_sources(self) -> bool:
+        return LIGHT_MIXED_SOURCES in self.features
+
+    @property
     def management_ready(self) -> bool:
         return False
 
@@ -452,6 +457,8 @@ class RuntimeCapabilities:
             raise ProtocolError("Missing read-only light write profile")
         if LIGHT_RUNTIME_SOURCE in features and LIGHT_READBACK_WRITE not in features:
             raise ProtocolError("Missing opt-in light write profile")
+        if LIGHT_MIXED_SOURCES in features and LIGHT_RUNTIME_SOURCE not in features:
+            raise ProtocolError("Missing opt-in runtime source for mixed lights")
         return cls(device_identifier(value.get("device_id")), nonce(value.get("session_id")), schemas,
                    features, widgets, names(value.get("room_kinds"), "room kinds", 16),
                    integer(display.get("width"), "display width", 1, 4096),

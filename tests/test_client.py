@@ -8,13 +8,76 @@ import json
 import unittest
 
 from home_panel_core import (HTTPResponse, IdentityMismatch, OutcomeUnknown, PanelConfigClient, PanelHTTPError, ProtocolError, RuntimeCapabilities, RuntimeStatus, Source, TransportError)
-from home_panel_core.protocol import API, LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, RuntimeSnapshot, json_object
+from home_panel_core.protocol import API, LIGHT_MIXED_SOURCES, LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, RuntimeSnapshot, json_object
 from home_panel_core.candidate import _model
 from home_panel_core.json_codec import encode_document
 from home_panel_core.runtime_model.panel_runtime import validate_document
 from home_panel_core.testing import DEVICE_ID, TOKEN, STATUS, DOCUMENT, PILOT_FEATURES, FakeTransport, capability_document, response, metadata
 
 class ProtocolTests(unittest.TestCase):
+    def test_mixed_lights_require_opt_in_and_keep_exact_logical_binding_limit(self):
+        fake = FakeTransport(with_capabilities=True)
+        value = capability_document(fake.state, readings=True)
+        value["runtime"]["preview_compiled"] = True
+        compiled = {"entity": "light.corner", "min_color_temperature": 2000, "max_color_temperature": 6500}
+        value["validation"]["read_only_light"] = compiled
+        value["features"].extend((LIGHT_READBACK_WRITE, LIGHT_MIXED_SOURCES))
+        with self.assertRaises(ProtocolError):
+            RuntimeCapabilities.parse(value)
+        value["features"].append(LIGHT_RUNTIME_SOURCE)
+
+        def snapshot(metadata=value):
+            return RuntimeSnapshot(RuntimeStatus.parse(fake.state), RuntimeCapabilities.parse(metadata))
+
+        doc = deepcopy(DOCUMENT)
+        doc["requires"] = sorted({*doc["requires"], "widget.light"})
+        def tile(id, profile):
+            return {"id": id, "type": "light", "settings": {**profile, "name": "Light", "light_type": "rgb_color_temp"}}
+        known = tile("compiled", compiled)
+        alternate = tile("alternate", {"entity": "light.other", "min_color_temperature": 1700, "max_color_temperature": 6500})
+        doc["rooms"].extend([
+            {"id": "light_room", "name": "Light", "groups": {}, "widgets": [known, alternate]},
+            {"id": "repeated_room", "name": "Repeat", "groups": {}, "widgets": [deepcopy(alternate)]},
+        ])
+        caps = snapshot().capabilities
+        self.assertTrue(caps.mixed_light_sources)
+        self.assertNotIn("widget.light", caps.features)
+        data = encode_document(doc)
+        self.assertEqual(_model(data, snapshot()), (doc["revision"], hashlib.sha256(data).hexdigest()))
+
+        legacy = deepcopy(value)
+        legacy["features"].remove(LIGHT_MIXED_SOURCES)
+        self.assertFalse(snapshot(legacy).capabilities.mixed_light_sources)
+        with self.assertRaises(ValueError):
+            _model(data, snapshot(legacy))
+
+        for change in ("wrong_compiled", "two_alternates", "third_source", "same_room", "conflicting_range",
+                       "repeated_alone", "marker_in_document"):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                changed = deepcopy(doc)
+                pair, repeat = (room["widgets"] for room in changed["rooms"][-2:])
+                if change == "wrong_compiled": pair[0]["settings"]["max_color_temperature"] -= 1
+                if change == "two_alternates": pair[0]["settings"]["entity"] = "light.another"
+                if change == "third_source": repeat[0]["settings"]["entity"] = "light.third"
+                if change == "same_room":
+                    item = repeat.pop(); item["id"] = "extra"; pair.append(item)
+                if change == "conflicting_range": repeat[0]["settings"]["min_color_temperature"] += 1
+                if change == "repeated_alone": pair.pop(0)
+                if change == "marker_in_document": changed["requires"].append(LIGHT_MIXED_SOURCES)
+                _model(encode_document(changed), snapshot())
+
+        single = deepcopy(doc)
+        single["rooms"][-2]["widgets"].pop()
+        single["rooms"][-1]["widgets"].clear()
+        for document, light_count in ((doc, 2), (single, 1)):
+            budget = validate_document(document)["bindings"] - 4 * light_count
+            limited = deepcopy(value)
+            limited["limits"].update(entity_bindings=budget, subscriptions=budget)
+            self.assertEqual(_model(encode_document(document), snapshot(limited))[0], document["revision"])
+            limited["limits"].update(entity_bindings=budget - 1, subscriptions=budget - 1)
+            with self.assertRaises(ValueError):
+                _model(encode_document(document), snapshot(limited))
+
     def test_runtime_light_is_bounded_and_preserves_compiled_profile(self):
         fake = FakeTransport(with_capabilities=True)
         value = capability_document(fake.state, readings=True)

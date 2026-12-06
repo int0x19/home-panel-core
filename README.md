@@ -21,7 +21,7 @@ that those cases cannot silently skip. No browser is required by core tests.
 python -m venv .venv
 .venv/bin/python -m pip install setuptools wheel
 .venv/bin/python -m pip wheel --no-deps --no-build-isolation --wheel-dir dist .
-.venv/bin/python -m pip install --no-deps dist/home_panel_core-0.1.6-py3-none-any.whl
+.venv/bin/python -m pip install --no-deps dist/home_panel_core-0.1.7-py3-none-any.whl
 .venv/bin/python -m unittest discover -s tests -v
 # Optional loopback HTTP tests:
 .venv/bin/python -m pip install '.[http]'
@@ -49,8 +49,16 @@ entity/range or physical light commands. Core 0.1.6 also recognizes
 `light-runtime-source.v1` alongside that marker. It permits one other
 `light.*` source with ordered Kelvin bounds within 1000..40000, preserves
 the exact compiled profile for its ID, and keeps the one-tile and
-read-only constraints. Neither transport marker belongs in document
+read-only constraints. These transport markers do not belong in document
 `requires`.
+
+Development Core 0.1.7 recognizes `light-mixed-sources.v1` only with both
+older light markers and the compiled profile. Send, Apply and backup staging
+then allow the compiled light and one alternate, with identical profiles
+for repeats on different room pages. Each source counts once against the
+native binding budget despite its five attributes. Without the new marker,
+the one-placement contract still applies. The browser draft editor and
+released consumer pins still use the one-placement contract.
 
 Development 0.1.3 makes existing `binary_sensor.*` status widgets editable in
 shared drafts when the target advertises `widget.status`. The JSON schema and

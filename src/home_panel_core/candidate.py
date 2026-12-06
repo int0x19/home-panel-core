@@ -5,7 +5,8 @@ from dataclasses import replace
 
 from .json_codec import encode_document
 from .protocol import (
-    LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, MAX_DOCUMENT_BYTES, UINT32_MAX, CandidateConflict, CandidateSendResult, FileInfo,
+    LIGHT_MIXED_SOURCES, LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, MAX_DOCUMENT_BYTES, UINT32_MAX,
+    CandidateConflict, CandidateSendResult, FileInfo,
     IdentityMismatch, OutcomeUnknown, PanelError, PanelHTTPError, ProtocolError,
     RuntimeSnapshot, Source, TransportError,
 )
@@ -31,6 +32,29 @@ def _same_import(expected, actual):
         raise CandidateConflict("Imported panel snapshot changed; reload and review the draft")
 
 
+def _light_bindings(document, caps, compiled):
+    if compiled is None:
+        raise ValueError
+    sources = {}
+    placements = 0
+    for room in document["rooms"]:
+        seen = set()
+        for widget in room["widgets"]:
+            if widget["type"] != "light":
+                continue
+            source = {key: value for key, value in widget["settings"].items() if key != "name"}
+            if not compiled.matches(source, runtime_source=caps.runtime_light_source):
+                raise ValueError
+            entity = source["entity"]
+            if entity in seen or source != sources.setdefault(entity, source):
+                raise ValueError
+            seen.add(entity)
+            placements += 1
+    if placements != 1 and not (caps.mixed_light_sources and len(sources) == 2 and compiled.entity in sources):
+        raise ValueError
+    return len(sources)
+
+
 def _model(data, snapshot):
     caps = snapshot.capabilities
     limits = replace(DEFAULT_LIMITS, **{name: caps.limit(key) for name, key in (
@@ -40,22 +64,18 @@ def _model(data, snapshot):
     try:
         document = decode_document(data, limits)
         # The marker is transport metadata, not a document feature.
-        features = caps.features - {LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, "widget.light"}
+        features = caps.features - {LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, LIGHT_MIXED_SOURCES, "widget.light"}
         light = caps.validation.read_only_light if LIGHT_READBACK_WRITE in caps.features else None
         requires_light = (isinstance(document, dict) and isinstance(document.get("requires"), list)
                           and "widget.light" in document["requires"])
         if light is not None and requires_light:
             features |= {"widget.light"}
-            # The document inventory counts state + four attributes; the
-            # firmware binding budget counts one logical binding per light.
-            limits = replace(limits, bindings=limits.bindings + 4)
+            # Allow the maximum attribute inventory while parsing, then deduct
+            # four for each actual light binding (never for an unused slot).
+            limits = replace(limits, bindings=limits.bindings + (8 if caps.mixed_light_sources else 4))
         report = validate_document(document, limits=limits, supported_features=features)
         if requires_light:
-            settings = [widget["settings"] for room in document["rooms"] for widget in room["widgets"]
-                        if widget["type"] == "light"]
-            if light is None or len(settings) != 1 or not light.matches(
-                    {key: value for key, value in settings[0].items() if key != "name"},
-                    runtime_source=caps.runtime_light_source):
+            if report["bindings"] - 4 * _light_bindings(document, caps, light) > caps.limit("entity_bindings"):
                 raise ValueError
         if encode_document(document) != data:
             raise ValueError
