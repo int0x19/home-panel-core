@@ -5,7 +5,7 @@ from dataclasses import replace
 
 from .json_codec import encode_document
 from .protocol import (
-    LIGHT_MIXED_SOURCES, LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, MAX_DOCUMENT_BYTES, UINT32_MAX,
+    LIGHT_JSON_SOURCES, LIGHT_MIXED_SOURCES, LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, MAX_DOCUMENT_BYTES, UINT32_MAX,
     CandidateConflict, CandidateSendResult, FileInfo,
     IdentityMismatch, OutcomeUnknown, PanelError, PanelHTTPError, ProtocolError,
     RuntimeSnapshot, Source, TransportError,
@@ -64,24 +64,50 @@ def _model(data, snapshot):
     try:
         document = decode_document(data, limits)
         # The marker is transport metadata, not a document feature.
-        features = caps.features - {LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, LIGHT_MIXED_SOURCES, "widget.light"}
+        features = caps.features - {LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, LIGHT_MIXED_SOURCES,
+                                    LIGHT_JSON_SOURCES, "widget.light"}
         light = caps.validation.read_only_light if LIGHT_READBACK_WRITE in caps.features else None
+        json_lights = caps.validation.json_lights if LIGHT_JSON_SOURCES in caps.features else None
         requires_light = (isinstance(document, dict) and isinstance(document.get("requires"), list)
                           and "widget.light" in document["requires"])
-        if light is not None and requires_light:
+        if requires_light and (light is not None or json_lights is not None):
             features |= {"widget.light"}
             # Allow the maximum attribute inventory while parsing, then deduct
             # four for each actual light binding (never for an unused slot).
-            limits = replace(limits, bindings=limits.bindings + (8 if caps.mixed_light_sources else 4))
+            extra = 4 * json_lights.max_sources if json_lights is not None else 8 if caps.mixed_light_sources else 4
+            limits = replace(limits, bindings=limits.bindings + extra)
         report = validate_document(document, limits=limits, supported_features=features)
-        if requires_light:
+        if requires_light and json_lights is not None:
+            _check_json_lights(document, caps, json_lights)
+        elif requires_light:
             if report["bindings"] - 4 * _light_bindings(document, caps, light) > caps.limit("entity_bindings"):
                 raise ValueError
         if encode_document(document) != data:
             raise ValueError
-    except ValueError:
+    except (ValueError, ProtocolError):
         raise ValueError("Candidate must be canonical supported runtime JSON within panel limits") from None
     return report["revision"], report["sha256"]
+
+
+def _check_json_lights(document, caps, inventory):
+    sources = {}
+    entities = set()
+    for room in document["rooms"]:
+        local = set()
+        for widget in room["widgets"]:
+            settings = widget["settings"]
+            entity = settings["entity"]
+            if entity in local:
+                raise ValueError
+            local.add(entity)
+            entities.add(entity)
+            if widget["type"] == "light":
+                profile = inventory.profile({key: value for key, value in settings.items() if key != "name"})
+                if profile != sources.setdefault(entity, profile):
+                    raise ValueError
+    # Flash counts unique primary sources, not the HA attribute subscriptions.
+    if not 0 < len(sources) <= inventory.max_sources or len(entities) > caps.limit("entity_bindings"):
+        raise ValueError
 
 
 def _after_candidate_change(before, after, info, high_water_revision):

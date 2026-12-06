@@ -8,13 +8,58 @@ import json
 import unittest
 
 from home_panel_core import (HTTPResponse, IdentityMismatch, OutcomeUnknown, PanelConfigClient, PanelHTTPError, ProtocolError, RuntimeCapabilities, RuntimeStatus, Source, TransportError)
-from home_panel_core.protocol import API, LIGHT_MIXED_SOURCES, LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, RuntimeSnapshot, json_object
+from home_panel_core.protocol import API, LIGHT_JSON_SOURCES, LIGHT_MIXED_SOURCES, LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, RuntimeSnapshot, json_object
 from home_panel_core.candidate import _model
 from home_panel_core.json_codec import encode_document
 from home_panel_core.runtime_model.panel_runtime import validate_document
 from home_panel_core.testing import DEVICE_ID, TOKEN, STATUS, DOCUMENT, PILOT_FEATURES, FakeTransport, capability_document, response, metadata
 
 class ProtocolTests(unittest.TestCase):
+    def test_json_lights_inventory_and_unique_source_budget(self):
+        state = FakeTransport(with_capabilities=True).state
+        advertised = capability_document(state, json_lights=True)
+
+        def snapshot(caps):
+            return RuntimeSnapshot(RuntimeStatus.parse(state), RuntimeCapabilities.parse(caps))
+
+        for invalid in ({"max_sources": 5}, {"profiles": ["rgbw"]}, {"profiles": ["rgb", "rgb"]},
+                        {"min_kelvin": 500}, {"min_kelvin": 40000}):
+            caps = deepcopy(advertised)
+            caps["validation"]["json_lights"].update(invalid)
+            with self.subTest(invalid=invalid), self.assertRaises(ProtocolError):
+                snapshot(caps)
+        for missing in ("features", "validation"):
+            caps = deepcopy(advertised)
+            if missing == "features":
+                caps["features"].remove(LIGHT_JSON_SOURCES)
+            else:
+                del caps["validation"]["json_lights"]
+            with self.assertRaises(ProtocolError):
+                snapshot(caps)
+
+        doc = deepcopy(DOCUMENT)
+        doc["requires"] = sorted({*doc["requires"], "widget.light"})
+        doc["rooms"][0]["widgets"] = [
+            {"id": kind, "type": "light", "settings": {"entity": f"light.{kind}", "name": kind, "light_type": kind}}
+            for kind in ("dimmer", "color_temp", "rgb", "rgb_color_temp")]
+        doc["rooms"][-1]["widgets"] = [deepcopy(doc["rooms"][0]["widgets"][0])]
+        data = encode_document(doc)
+        self.assertEqual(_model(data, snapshot(advertised)), (doc["revision"], hashlib.sha256(data).hexdigest()))
+        with self.assertRaises(ValueError):
+            _model(data, snapshot(capability_document(state, readings=True)))
+        for variant in ("fifth", "conflict", "same_room", "kelvin", "feature", "rgbw"):
+            invalid = deepcopy(doc)
+            first = invalid["rooms"][0]["widgets"]
+            repeat = invalid["rooms"][-1]["widgets"][0]
+            if variant == "fifth": repeat["settings"]["entity"] = "light.fifth"
+            if variant == "conflict": repeat["settings"]["light_type"] = "rgb"
+            if variant == "same_room": first.append({**repeat, "id": "same_room"})
+            if variant == "kelvin": first[1]["settings"]["min_color_temperature"] = 999
+            if variant == "feature": invalid["requires"].append(LIGHT_JSON_SOURCES)
+            if variant == "rgbw": first[2]["settings"]["light_type"] = "rgbw"
+            with self.subTest(variant=variant), self.assertRaises(ValueError):
+                _model(encode_document(invalid), snapshot(advertised))
+
     def test_mixed_lights_require_opt_in_and_keep_exact_logical_binding_limit(self):
         fake = FakeTransport(with_capabilities=True)
         value = capability_document(fake.state, readings=True)

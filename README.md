@@ -21,7 +21,7 @@ that those cases cannot silently skip. No browser is required by core tests.
 python -m venv .venv
 .venv/bin/python -m pip install setuptools wheel
 .venv/bin/python -m pip wheel --no-deps --no-build-isolation --wheel-dir dist .
-.venv/bin/python -m pip install --no-deps dist/home_panel_core-0.1.7-py3-none-any.whl
+.venv/bin/python -m pip install --no-deps dist/home_panel_core-0.1.8-py3-none-any.whl
 .venv/bin/python -m unittest discover -s tests -v
 # Optional loopback HTTP tests:
 .venv/bin/python -m pip install '.[http]'

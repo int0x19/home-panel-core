@@ -142,6 +142,29 @@ class SensorDraftTests(unittest.TestCase):
         legacy["features"].remove("light-mixed-sources.v1")
         self.assertFalse(self.run_edits(document=pair["document"], caps=legacy)["writable"])
 
+    def test_json_light_add_move_repeat_and_refuse_fifth_source(self):
+        caps = capability_document(FakeTransport(with_capabilities=True).state, json_lights=True)
+        add = {"type": "put_light", "room": "room", "target": "room", "id": "mirror", "name": "Mirror"}
+        white = {"entity": "light.mirror", "light_type": "color_temp", "min_color_temperature": 2000,
+                 "max_color_temperature": 6536}
+        self.assertEqual(self.run_edits(caps=caps)["additions"][0], {"source": None})
+        operations = [{**add, "source": white}, *(
+            {**add, "id": kind, "source": {"entity": f"light.{kind}", "light_type": kind}}
+            for kind in ("dimmer", "rgb", "rgb_color_temp"))]
+        report = self.run_edits(*operations, caps=caps)
+        self.assertEqual(report["errors"], [])
+        self.assertTrue(report["writable"])
+        doc = report["document"]
+        self.assertNotIn("light-json-sources.v1", doc["requires"])
+        self.assertIsNone(report["additions"][0])
+        moved = self.run_edits({**add, "previous": "mirror", "target": "empty"}, document=doc, caps=caps)
+        self.assertEqual(moved["errors"], [])
+        self.assertEqual(moved["document"]["rooms"][-1]["widgets"][0]["id"], "mirror")
+        repeat = {**add, "id": "repeat", "target": "empty", "source": white}
+        self.assertTrue(self.run_edits(repeat, document=doc, caps=caps)["writable"])
+        for source in ({**white, "entity": "light.fifth"}, {**white, "max_color_temperature": 6500}):
+            self.assertEqual(self.run_edits({**repeat, "source": source}, document=doc, caps=caps)["errors"], ["duplicate"])
+
     def test_status_requires_inventory_and_stays_read_only_without_support(self):
         doc = self.run_edits(self.status())["document"]
         for field, value in (("features", "widget.status"), ("widget_types", "status")):

@@ -13,6 +13,8 @@ MAX_METADATA_BYTES = 16384
 LIGHT_READBACK_WRITE = "light-readback-write.v1"
 LIGHT_RUNTIME_SOURCE = "light-runtime-source.v1"
 LIGHT_MIXED_SOURCES = "light-mixed-sources.v1"
+LIGHT_JSON_SOURCES = "light-json-sources.v1"
+JSON_LIGHT_PROFILES = frozenset({"dimmer", "color_temp", "rgb", "rgb_color_temp"})
 UINT32_MAX = 4294967295
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _NONCE = re.compile(r"[0-9a-f]{32}")
@@ -343,6 +345,38 @@ class ReadOnlyLight:
 
 
 @dataclass(frozen=True)
+class JsonLightInventory:
+    profiles: tuple[str, ...]
+    max_sources: int
+    min_kelvin: int
+    max_kelvin: int
+
+    @classmethod
+    def parse(cls, value):
+        if not isinstance(value, dict) or set(value) != {"profiles", "max_sources", "min_kelvin", "max_kelvin"}:
+            raise ProtocolError("Invalid JSON light inventory")
+        profiles = names(value["profiles"], "JSON light profiles", len(JSON_LIGHT_PROFILES))
+        minimum = integer(value["min_kelvin"], "minimum Kelvin", 1000, 40000)
+        maximum = integer(value["max_kelvin"], "maximum Kelvin", 1000, 40000)
+        if not profiles or not set(profiles) <= JSON_LIGHT_PROFILES or minimum >= maximum:
+            raise ProtocolError("Unsupported JSON light inventory")
+        return cls(profiles, integer(value["max_sources"], "JSON light source limit", 1, 4), minimum, maximum)
+
+    def profile(self, settings: dict) -> tuple[str, str, int, int]:
+        if set(settings) - {"entity", "light_type", "min_color_temperature", "max_color_temperature"}:
+            raise ProtocolError("Invalid JSON light settings")
+        entity = settings.get("entity")
+        kind = settings.get("light_type", "dimmer")
+        minimum = integer(settings.get("min_color_temperature", 2700), "minimum Kelvin", 1, 0x7FFFFFFF)
+        maximum = integer(settings.get("max_color_temperature", 6500), "maximum Kelvin", 1, 0x7FFFFFFF)
+        if (not isinstance(entity, str) or len(entity) > 127 or not re.fullmatch(r"light\.[a-z0-9_]+", entity) or
+                kind not in self.profiles or minimum >= maximum or
+                (kind in {"color_temp", "rgb_color_temp"} and not self.min_kelvin <= minimum < maximum <= self.max_kelvin)):
+            raise ProtocolError("Unsupported JSON light source")
+        return entity, kind, minimum, maximum
+
+
+@dataclass(frozen=True)
 class DecoderInventory:
     action_icons: tuple[str, ...]
     interactions: tuple[str, ...]
@@ -350,6 +384,7 @@ class DecoderInventory:
     layout_keys: tuple[str, ...]
     theme_keys: tuple[str, ...]
     read_only_light: ReadOnlyLight | None = None
+    json_lights: JsonLightInventory | None = None
 
     @classmethod
     def parse(cls, value):
@@ -362,10 +397,12 @@ class DecoderInventory:
         if len(set(fonts)) != len(fonts):
             raise ProtocolError("Duplicate font size")
         light = value.get("read_only_light")
+        json_lights = value.get("json_lights")
         return cls(names(value.get("action_icons"), "action icons", 64),
                    names(value.get("interactions"), "action interactions", 16), fonts,
                    names(value.get("layout_keys"), "layout keys"), names(value.get("theme_keys"), "theme keys"),
-                   ReadOnlyLight.parse(light) if light is not None else None)
+                   ReadOnlyLight.parse(light) if light is not None else None,
+                   JsonLightInventory.parse(json_lights) if json_lights is not None else None)
 
 
 @dataclass(frozen=True)
@@ -459,6 +496,12 @@ class RuntimeCapabilities:
             raise ProtocolError("Missing opt-in light write profile")
         if LIGHT_MIXED_SOURCES in features and LIGHT_RUNTIME_SOURCE not in features:
             raise ProtocolError("Missing opt-in runtime source for mixed lights")
+        if (LIGHT_JSON_SOURCES in features) != (validation.json_lights is not None):
+            raise ProtocolError("Missing JSON light marker or inventory")
+        if validation.json_lights is not None and (value["target"] != "esp32-readings-preview" or
+                validation.read_only_light is not None or "widget.light" in features or 1 not in schemas or not preview or
+                validation.json_lights.max_sources > limits["entity_bindings"]):
+            raise ProtocolError("Inconsistent JSON light capability profile")
         return cls(device_identifier(value.get("device_id")), nonce(value.get("session_id")), schemas,
                    features, widgets, names(value.get("room_kinds"), "room kinds", 16),
                    integer(display.get("width"), "display width", 1, 4096),

@@ -6,7 +6,8 @@ const STATUS_FIELDS = new Set(['entity', 'name', 'device_class']);
 const ENTITY = /^(script|scene|button|input_button)\.[a-z0-9_]+$/;
 const ID = /^[a-z_][a-z0-9_]{0,63}$/;
 const LIGHT_ENTITY = /^light\.[a-z0-9_]+$/;
-const LIGHT_CAPABILITIES = ['light-readback-write.v1', 'light-runtime-source.v1', 'light-mixed-sources.v1'];
+const LIGHT_CAPABILITIES = ['light-readback-write.v1', 'light-runtime-source.v1', 'light-mixed-sources.v1', 'light-json-sources.v1'];
+const JSON_LIGHT_TYPES = ['dimmer', 'color_temp', 'rgb', 'rgb_color_temp'];
 const compact = widget => widget?.type === 'action' || widget?.type === 'light';
 export class DraftError extends Error {
   constructor(code) { super(code); this.code = code; }
@@ -96,10 +97,31 @@ export function readOnlyLight(caps) {
   return {entity, light_type:'rgb_color_temp', min_color_temperature, max_color_temperature};
 }
 export function supportsRuntimeLightSource(caps) {
-  return !!readOnlyLight(caps) && LIGHT_CAPABILITIES.slice(0, 2).every(name => caps.features.includes(name));
+  return !!jsonLightInventory(caps) || (!!readOnlyLight(caps) && LIGHT_CAPABILITIES.slice(0, 2).every(name => caps.features.includes(name)));
 }
 const supportsMixedLights = caps => supportsRuntimeLightSource(caps) && caps.features.includes(LIGHT_CAPABILITIES[2]);
+function jsonLightInventory(caps) {
+  const light = caps?.validation?.json_lights;
+  if (!caps?.features?.includes(LIGHT_CAPABILITIES[3]) || readOnlyLight(caps) || !light ||
+      !Array.isArray(light.profiles) || !light.profiles.length || new Set(light.profiles).size !== light.profiles.length ||
+      !light.profiles.every(kind => JSON_LIGHT_TYPES.includes(kind)) ||
+      !Number.isInteger(light.max_sources) || light.max_sources < 1 || light.max_sources > 4 ||
+      light.max_sources > caps.limits.entity_bindings || !Number.isInteger(light.min_kelvin) ||
+      !Number.isInteger(light.max_kelvin) || light.min_kelvin < 1000 || light.max_kelvin > 40000 ||
+      light.min_kelvin >= light.max_kelvin) return null;
+  return light;
+}
+const lightProfile = ({light_type = 'dimmer', min_color_temperature = 2700, max_color_temperature = 6500}) =>
+  [light_type, min_color_temperature, max_color_temperature];
 function matchesLightProfile(source, caps) {
+  const inventory = jsonLightInventory(caps);
+  if (inventory && source) {
+    const [kind, min, max] = lightProfile(source);
+    return Object.keys(source).every(key => ['entity', 'light_type', 'min_color_temperature', 'max_color_temperature'].includes(key)) &&
+      typeof source.entity === 'string' && source.entity.length <= 127 && LIGHT_ENTITY.test(source.entity) &&
+      inventory.profiles.includes(kind) && Number.isInteger(min) && Number.isInteger(max) && 1 <= min && min < max &&
+      max <= 0x7fffffff && (!['color_temp', 'rgb_color_temp'].includes(kind) || (min >= inventory.min_kelvin && max <= inventory.max_kelvin));
+  }
   const compiled = readOnlyLight(caps);
   if (!compiled || !source || Object.keys(source).length !== 4 ||
       source.light_type !== 'rgb_color_temp') return false;
@@ -125,15 +147,18 @@ function lightPolicy(lights, caps) {
   const profiles = new Map(), rooms = new Map();
   for (const [room, widget] of lights) {
     if ((room.kind || 'room') !== 'room' || !editableLight(widget, caps)) return false;
-    const {entity, min_color_temperature, max_color_temperature} = widget.settings;
-    const range = profiles.get(entity);
-    if (range && (range[0] !== min_color_temperature || range[1] !== max_color_temperature)) return false;
-    profiles.set(entity, [min_color_temperature, max_color_temperature]);
+    const {entity} = widget.settings;
+    const profile = lightProfile(widget.settings);
+    const known = profiles.get(entity);
+    if (known && known.some((value, index) => value !== profile[index])) return false;
+    profiles.set(entity, profile);
     if (!rooms.has(room.id)) rooms.set(room.id, new Set());
     const used = rooms.get(room.id);
     if (used.has(entity)) return false;
     used.add(entity);
   }
+  const inventory = jsonLightInventory(caps);
+  if (inventory) return profiles.size <= inventory.max_sources;
   return lights.length <= 1 || (supportsMixedLights(caps) && profiles.size === 2 && profiles.has(readOnlyLight(caps).entity));
 }
 export function lightSourceFits(document, caps, target, source, previous = null) {
@@ -144,8 +169,18 @@ export function lightSourceFits(document, caps, target, source, previous = null)
 }
 export function lightAddition(document, target, caps) {
   const compiled = readOnlyLight(caps);
-  if (!compiled || !target || target.kind === 'actions') return null;
+  const inventory = jsonLightInventory(caps);
+  if ((!compiled && !inventory) || !target || target.kind === 'actions') return null;
   const lights = lightPlacements(document);
+  if (inventory) {
+    if (!lightPolicy(lights, caps)) return null;
+    if (new Set(lights.map(([, widget]) => widget.settings.entity)).size < inventory.max_sources) return {source:null};
+    for (const [, widget] of lights) {
+      const {name, ...source} = widget.settings;
+      if (lightSourceFits(document, caps, target, source)) return {source};
+    }
+    return null;
+  }
   if (!lights.length) return {source:compiled};
   if (!supportsMixedLights(caps) || !lightPolicy(lights, caps)) return null;
   for (const {name, ...source} of [compiled, ...lights.map(([, widget]) => widget.settings)]) {
@@ -161,7 +196,8 @@ export function supportsDraftWrite(document, caps) {
       (!LIGHT_CAPABILITIES.includes(feature) && caps.features.includes(feature)))) return false;
   const requiresLight = document.requires.includes('widget.light');
   if (!requiresLight) return lights.length === 0;
-  return caps.features.includes(LIGHT_CAPABILITIES[0]) && lights.length > 0 && lightPolicy(lights, caps);
+  return (caps.features.includes(LIGHT_CAPABILITIES[0]) || !!jsonLightInventory(caps)) &&
+    lights.length > 0 && lightPolicy(lights, caps);
 }
 function knownGroups(room, caps) {
   for (const [id, group] of Object.entries(room.groups)) {
@@ -330,12 +366,13 @@ export function editDraft(document, operation, caps) {
       break;
     }
     case 'put_light': {
-      if (!readOnlyLight(caps) || (operation.source !== undefined && !supportsRuntimeLightSource(caps))) fail('capability');
+      if ((!readOnlyLight(caps) && !jsonLightInventory(caps)) ||
+          (operation.source !== undefined && !supportsRuntimeLightSource(caps))) fail('capability');
       text(operation.name, caps.limits.string_bytes);
       knownRoom(room, caps);
       const previous = operation.previous ? room.widgets.find(w => w.id === operation.previous) : null;
       if (operation.previous && !editableLight(previous, caps)) fail('opaque_sensor');
-      const {name, ...profile} = operation.source ?? previous?.settings ?? readOnlyLight(caps);
+      const {name, ...profile} = operation.source ?? previous?.settings ?? readOnlyLight(caps) ?? {};
       if (!matchesLightProfile(profile, caps)) fail('capability');
       const target = doc.rooms.find(r => r.id === operation.target);
       if (!target) fail('missing');

@@ -1,5 +1,12 @@
 # Shared Core Roadmap
 
+Development 0.1.8 negotiates `light-json-sources.v1` for the System-only
+firmware. The separate typed inventory covers dimmer, white-temperature,
+RGB and combined sources. Core and the shared editor enforce one consistent
+profile per entity, one placement per room, the advertised source count,
+Kelvin bounds and the existing total binding limit. The metadata marker is
+not a JSON document feature, and older compiled-light profiles are unchanged.
+
 Development 0.1.7 negotiates `light-mixed-sources.v1` for the compiled light
 plus one alternate. Guarded writes now check source identity, per-room
 uniqueness, stable repeated profiles and exact native binding limits. The
