@@ -21,7 +21,7 @@ that those cases cannot silently skip. No browser is required by core tests.
 python -m venv .venv
 .venv/bin/python -m pip install setuptools wheel
 .venv/bin/python -m pip wheel --no-deps --no-build-isolation --wheel-dir dist .
-.venv/bin/python -m pip install --no-deps dist/home_panel_core-0.1.8-py3-none-any.whl
+.venv/bin/python -m pip install --no-deps dist/home_panel_core-0.1.9-py3-none-any.whl
 .venv/bin/python -m unittest discover -s tests -v
 # Optional loopback HTTP tests:
 .venv/bin/python -m pip install '.[http]'
@@ -38,6 +38,12 @@ for downstream acceptance. Its fixed IDs/key are test fixtures, not credentials.
 The firmware repository retains native C++/LVGL cross-language acceptance.
 
 ## Compatibility
+
+Development Core 0.1.9 adds the read-only JSON climate profile. The
+editor and candidate client require `climate-json-readback.v1` from the
+panel. The document uses `widget.climate` with an entity ID, label and
+optional temperature unit. It sends no climate commands and keeps the
+legacy static profile available for offline modeling only.
 
 Core 0.1.5 permits guarded Send, Apply and backup staging for one
 compiled read-only RGB/Kelvin light only when the panel advertises both

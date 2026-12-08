@@ -5,6 +5,7 @@ from dataclasses import replace
 
 from .json_codec import encode_document
 from .protocol import (
+    CLIMATE_JSON_READBACK,
     LIGHT_JSON_SOURCES, LIGHT_MIXED_SOURCES, LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, MAX_DOCUMENT_BYTES, UINT32_MAX,
     CandidateConflict, CandidateSendResult, FileInfo,
     IdentityMismatch, OutcomeUnknown, PanelError, PanelHTTPError, ProtocolError,
@@ -64,7 +65,7 @@ def _model(data, snapshot):
     try:
         document = decode_document(data, limits)
         # The marker is transport metadata, not a document feature.
-        features = caps.features - {LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, LIGHT_MIXED_SOURCES,
+        features = caps.features - {CLIMATE_JSON_READBACK, LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, LIGHT_MIXED_SOURCES,
                                     LIGHT_JSON_SOURCES, "widget.light"}
         light = caps.validation.read_only_light if LIGHT_READBACK_WRITE in caps.features else None
         json_lights = caps.validation.json_lights if LIGHT_JSON_SOURCES in caps.features else None
@@ -76,7 +77,20 @@ def _model(data, snapshot):
             # four for each actual light binding (never for an unused slot).
             extra = 4 * json_lights.max_sources if json_lights is not None else 8 if caps.mixed_light_sources else 4
             limits = replace(limits, bindings=limits.bindings + extra)
+        requires_climate = (isinstance(document, dict) and isinstance(document.get("requires"), list)
+                            and "widget.climate" in document["requires"])
+        if requires_climate and caps.json_climate:
+            features |= {"widget.climate"}
+            # The wire has two HA subscriptions per climate, but flash limits
+            # the number of unique entity IDs. Enforce that limit after parsing.
+            limits = replace(limits, bindings=limits.bindings + caps.limit("entity_bindings"))
         report = validate_document(document, limits=limits, supported_features=features)
+        if requires_climate:
+            widgets = [widget for room in document["rooms"] for widget in room["widgets"]]
+            climates = [widget["settings"] for widget in widgets if widget["type"] == "climate"]
+            if (not climates or any("climate" in settings for settings in climates) or
+                    len({widget["settings"]["entity"] for widget in widgets}) > caps.limit("entity_bindings")):
+                raise ValueError
         if requires_light and json_lights is not None:
             _check_json_lights(document, caps, json_lights)
         elif requires_light:

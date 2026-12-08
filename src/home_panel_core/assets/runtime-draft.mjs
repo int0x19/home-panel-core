@@ -1,8 +1,10 @@
 // Logical edits only. The shared native validator remains authoritative.
-const OWNED_FEATURES = ['widget.action', 'action-pages.v1', 'script-controls.v1', 'widget.sensor', 'sensor-groups.v1', 'widget.status', 'widget.light'];
+const OWNED_FEATURES = ['widget.action', 'action-pages.v1', 'script-controls.v1', 'widget.sensor', 'sensor-groups.v1', 'widget.status', 'widget.light', 'widget.climate'];
 const ACTION_FIELDS = new Set(['entity', 'name', 'icon', 'interaction', 'enabled', 'allow_stop']);
 const SENSOR_FIELDS = new Set(['entity', 'name', 'unit', 'device_class', 'group']);
 const STATUS_FIELDS = new Set(['entity', 'name', 'device_class']);
+const CLIMATE_FIELDS = new Set(['entity', 'name', 'unit']);
+const CLIMATE_READBACK = 'climate-json-readback.v1';
 const ENTITY = /^(script|scene|button|input_button)\.[a-z0-9_]+$/;
 const ID = /^[a-z_][a-z0-9_]{0,63}$/;
 const LIGHT_ENTITY = /^light\.[a-z0-9_]+$/;
@@ -32,6 +34,7 @@ export function normalizedDraft(document) {
       doc.views?.some(v => v.definition.widgets.some(w => w.type === 'status')) ? ['widget.status'] : []),
     ...(doc.rooms.some(r => r.widgets.some(w => w.type === 'light')) ||
       doc.views?.some(v => v.definition.widgets.some(w => w.type === 'light')) ? ['widget.light'] : []),
+    ...(doc.rooms.some(r => r.widgets.some(w => w.type === 'climate')) ? ['widget.climate'] : []),
     ...(doc.rooms.some(r => Object.keys(r.groups).length) ? ['sensor-groups.v1'] : []),
     ...(doc.rooms.some(r => r.widgets.some(w => w.type === 'action' && Object.hasOwn(w.settings, 'allow_stop'))) ? ['script-controls.v1'] : [])])].sort();
   return doc;
@@ -62,17 +65,21 @@ function text(value, maximum, empty = false) {
 }
 function feature(caps, name) { if (!caps.features.includes(name)) fail('capability'); }
 export function supportsReading(kind, caps) {
+  if (kind === 'climate') return caps.features.includes(CLIMATE_READBACK);
   return ['sensor', 'status'].includes(kind) && caps.features.includes('widget.' + kind) && caps.widget_types.includes(kind);
 }
 function readingSettings(settings, caps, kind) {
   if (!supportsReading(kind, caps)) fail('capability');
-  const status = kind === 'status';
-  const fields = status ? STATUS_FIELDS : SENSOR_FIELDS;
+  const status = kind === 'status', climate = kind === 'climate';
+  const fields = climate ? CLIMATE_FIELDS : status ? STATUS_FIELDS : SENSOR_FIELDS;
   if (!settings || Object.keys(settings).some(k => !fields.has(k))) fail('sensor_fields');
   text(settings.name, caps.limits.string_bytes);
-  const pattern = status ? /^binary_sensor\.[a-z0-9_]+$/ : /^sensor\.[a-z0-9_]+$/;
+  const pattern = climate ? /^climate\.[a-z0-9_]+$/ : status ? /^binary_sensor\.[a-z0-9_]+$/ : /^sensor\.[a-z0-9_]+$/;
   if (typeof settings.entity !== 'string' || !pattern.test(settings.entity) || settings.entity.length > 127) fail('entity');
-  if (Object.hasOwn(settings, 'unit')) text(settings.unit, caps.limits.string_bytes, true);
+  if (Object.hasOwn(settings, 'unit')) {
+    if (climate && !['\u00b0C', '\u00b0F'].includes(settings.unit)) fail('climate_unit');
+    text(settings.unit, caps.limits.string_bytes, true);
+  }
   if (Object.hasOwn(settings, 'device_class')) text(settings.device_class, caps.limits.string_bytes);
   if (Object.hasOwn(settings, 'group')) {
     feature(caps, 'sensor-groups.v1');
@@ -190,10 +197,26 @@ export function lightAddition(document, target, caps) {
   if (lights.length === 1 && lights[0][1].settings.entity === compiled.entity) return {source:null};
   return null;
 }
+function climatePolicy(document, caps) {
+  const units = new Map();
+  for (const room of document.rooms) {
+    const local = new Set();
+    for (const widget of room.widgets) {
+      if (widget.type !== 'climate') continue;
+      if (room.kind === 'actions' || !editableReading(widget, caps)) return false;
+      const {entity, unit = '\u00b0C'} = widget.settings;
+      if (local.has(entity) || (units.has(entity) && units.get(entity) !== unit)) return false;
+      local.add(entity); units.set(entity, unit);
+    }
+  }
+  return units.size > 0;
+}
 export function supportsDraftWrite(document, caps) {
   const lights = lightPlacements(document);
-  if (!document.requires.every(feature => feature === 'widget.light' ||
-      (!LIGHT_CAPABILITIES.includes(feature) && caps.features.includes(feature)))) return false;
+  if (!document.requires.every(feature => feature === 'widget.light' || feature === 'widget.climate' ||
+      (feature !== CLIMATE_READBACK && !LIGHT_CAPABILITIES.includes(feature) && caps.features.includes(feature)))) return false;
+  const hasClimate = document.rooms.some(room => room.widgets.some(widget => widget.type === 'climate'));
+  if (hasClimate !== document.requires.includes('widget.climate') || (hasClimate && !climatePolicy(document, caps))) return false;
   const requiresLight = document.requires.includes('widget.light');
   if (!requiresLight) return lights.length === 0;
   return (caps.features.includes(LIGHT_CAPABILITIES[0]) || !!jsonLightInventory(caps)) &&
@@ -240,6 +263,7 @@ export function roomPlan(document, room, caps) {
     pages:Math.max(1, Math.ceil(room.widgets.length / (capacity || 1)))};
   const keys = ['sensor_group_columns', 'sensor_group_height', 'entity_card_height', 'sensor_icon_size',
     'sensor_value_gap', 'normal_text_height', 'small_text_height', 'control_gap', 'sensor_group_padding'];
+  if (room.widgets.some(widget => widget.type === 'climate')) keys.push('climate_card_height');
   if (keys.some(k => !Number.isInteger(s[k]) || s[k] < 0 || s[k] > 4096) ||
       s.sensor_group_columns < 1 || s.sensor_group_columns > 6) fail('geometry');
   const heights = [], consumed = new Set();
@@ -263,7 +287,7 @@ export function roomPlan(document, room, caps) {
       while (count < s.light_tile_columns && compact(room.widgets[i + count])) count++;
       for (let offset = 1; offset < count; offset++) consumed.add(i + offset);
       heights.push(s.light_card_height);
-    } else heights.push(s.entity_card_height);
+    } else heights.push(widget.type === 'climate' ? s.climate_card_height : s.entity_card_height);
   }
   return {available, height:heights.reduce((n, h) => n + h, 0) + Math.max(0, heights.length - 1) * s.card_gap, pages:1, capacity};
 }
@@ -353,6 +377,8 @@ export function editDraft(document, operation, caps) {
     case 'delete_sensor':
     case 'move_status':
     case 'delete_status':
+    case 'move_climate':
+    case 'delete_climate':
     case 'move_light':
     case 'delete_light': {
       const [verb, kind] = operation.type.split('_');
@@ -390,8 +416,9 @@ export function editDraft(document, operation, caps) {
       break;
     }
     case 'put_sensor':
-    case 'put_status': {
-      const kind = operation.type === 'put_status' ? 'status' : 'sensor';
+    case 'put_status':
+    case 'put_climate': {
+      const kind = operation.type.slice(4);
       readingSettings(operation.settings, caps, kind);
       knownRoom(room, caps);
       const previous = operation.previous ? room.widgets.find(w => w.id === operation.previous) : null;
@@ -418,6 +445,7 @@ export function editDraft(document, operation, caps) {
       if (group) Object.defineProperty(target.groups, group, {value:definition, enumerable:true, writable:true, configurable:true});
       const widget = {id, type:kind, settings:structuredClone(operation.settings)};
       if (previous && target === room) target.widgets.splice(oldIndex, 0, widget); else target.widgets.push(widget);
+      if (kind === 'climate' && !climatePolicy(doc, caps)) fail('climate_unit');
       break;
     }
     default: fail('operation');

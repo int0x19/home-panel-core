@@ -14,6 +14,7 @@ LIGHT_READBACK_WRITE = "light-readback-write.v1"
 LIGHT_RUNTIME_SOURCE = "light-runtime-source.v1"
 LIGHT_MIXED_SOURCES = "light-mixed-sources.v1"
 LIGHT_JSON_SOURCES = "light-json-sources.v1"
+CLIMATE_JSON_READBACK = "climate-json-readback.v1"
 JSON_LIGHT_PROFILES = frozenset({"dimmer", "color_temp", "rgb", "rgb_color_temp"})
 UINT32_MAX = 4294967295
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -430,6 +431,10 @@ class RuntimeCapabilities:
         return LIGHT_MIXED_SOURCES in self.features
 
     @property
+    def json_climate(self) -> bool:
+        return CLIMATE_JSON_READBACK in self.features
+
+    @property
     def management_ready(self) -> bool:
         return False
 
@@ -502,6 +507,10 @@ class RuntimeCapabilities:
                 validation.read_only_light is not None or "widget.light" in features or 1 not in schemas or not preview or
                 validation.json_lights.max_sources > limits["entity_bindings"]):
             raise ProtocolError("Inconsistent JSON light capability profile")
+        if "widget.climate" in features or (CLIMATE_JSON_READBACK in features and (
+                value["target"] != "esp32-readings-preview" or not preview or 1 not in schemas or
+                validation.read_only_light is not None)):
+            raise ProtocolError("Inconsistent JSON climate capability profile")
         return cls(device_identifier(value.get("device_id")), nonce(value.get("session_id")), schemas,
                    features, widgets, names(value.get("room_kinds"), "room kinds", 16),
                    integer(display.get("width"), "display width", 1, 4096),

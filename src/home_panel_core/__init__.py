@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-__version__ = "0.1.8"
+__version__ = "0.1.9"
 
 
 def asset_path(name: str) -> Path:

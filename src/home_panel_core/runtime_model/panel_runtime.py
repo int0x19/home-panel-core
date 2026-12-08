@@ -32,13 +32,15 @@ FEATURES = frozenset({"rooms.v1", "style.v1", "sensor-groups.v1", "views.v1",
                       "attention.v1", "attention.v2", ACTION_PAGES_FEATURE, SCRIPT_CONTROLS_FEATURE,
                       *(f"widget.{kind}" for kind in WIDGET_TYPES)})
 _ID = re.compile(r"[a-z_][a-z0-9_]{0,63}")
+_CLIMATE_ID = re.compile(r"climate\.[a-z0-9_]{1,119}")
+_CELSIUS, _FAHRENHEIT = "\u00b0C", "\u00b0F"
 _ENTITY_FIELDS = {"entity", "name", "unit", "device_class", "group", "light_type",
                   "min_color_temperature", "max_color_temperature", "climate", "humidifier",
                   "widget", "socket", "plant", "action"}
 _TYPE_FIELDS = {
     "sensor": {"unit", "device_class", "group"}, "status": {"unit", "device_class"},
     "light": {"light_type", "min_color_temperature", "max_color_temperature"},
-    "socket": {"widget", "socket"}, "climate": {"climate"},
+    "socket": {"widget", "socket"}, "climate": {"climate", "unit"},
     "humidifier": {"humidifier"}, "plant": {"widget", "plant"},
     "action": {"icon", "enabled", "interaction", "allow_stop"},
 }
@@ -239,7 +241,7 @@ def _room_height(page, style):
     return sum(heights) + max(0, len(heights) - 1) * style["card_gap"]
 
 
-def _bindings(pages, views, attention):
+def _bindings(pages, views, attention, climate_readback):
     """Count distinct logical HA entity/attribute sources, shared across consumers."""
     bindings = set()
     def add(entity, attribute=""):
@@ -260,10 +262,12 @@ def _bindings(pages, views, attention):
                 if e.light_type == "rgb_color_temp":
                     add(e.entity_id, "color_mode")
             elif e.domain == "climate":
-                for attr in ("current_temperature", "temperature", "last_on_mode"):
-                    add(e.entity_id, attr)
-                if e.climate.fan_modes:
-                    add(e.entity_id, "fan_mode")
+                add(e.entity_id, "temperature")
+                if e.entity_id not in climate_readback:
+                    for attr in ("current_temperature", "last_on_mode"):
+                        add(e.entity_id, attr)
+                    if e.climate.fan_modes:
+                        add(e.entity_id, "fan_mode")
             elif e.domain == "humidifier":
                 for attr in ("current_humidity", "humidity", "mode"):
                     add(e.entity_id, attr)
@@ -316,6 +320,7 @@ def _validate_document(document, limits, supported_features):
     _sequence(document["rooms"], limits.rooms, "rooms", 1)
     _sequence(document["views"], limits.views, "views")
     ids, widget_count = set(), 0
+    climate_units = {}
     for room in document["rooms"]:
         _mapping(room, {"id", "name", "kind", "groups", "widgets"}, "room", {"id", "name", "groups", "widgets"})
         if room.get("kind", "room") not in ("room", "actions"):
@@ -343,6 +348,19 @@ def _validate_document(document, limits, supported_features):
             if kind == "action":
                 action_profile(widget["settings"]["entity"], {key: value for key, value in widget["settings"].items()
                                                              if key not in ("entity", "name")})
+            elif kind == "climate":
+                settings = widget["settings"]
+                entity = settings["entity"]
+                if "climate" in settings:
+                    if "unit" in settings:
+                        raise ValueError("Choose one climate profile")
+                    unit = None
+                else:
+                    unit = settings.get("unit", _CELSIUS)
+                    if not _CLIMATE_ID.fullmatch(entity) or unit not in (_CELSIUS, _FAHRENHEIT):
+                        raise ValueError("Invalid climate reading entity or unit")
+                if climate_units.setdefault(entity, unit) != unit:
+                    raise ValueError("Conflicting climate reading profiles across rooms")
             for field in ("min_color_temperature", "max_color_temperature"):
                 if field in widget["settings"] and type(widget["settings"][field]) is not int:
                     raise ValueError(f"{field} must be an integer")
@@ -419,7 +437,7 @@ def _validate_document(document, limits, supported_features):
     rendered_pages = sum(len(heights) for heights in page_heights.values())
     if rendered_pages > limits.room_pages:
         raise ValueError("Configuration exceeds rendered room page budget")
-    bindings = _bindings(pages, views, parsed_attention)
+    bindings = _bindings(pages, views, parsed_attention, {entity for entity, unit in climate_units.items() if unit})
     if len(bindings) > limits.bindings:
         raise ValueError("Configuration exceeds coalesced binding budget")
     data = encode_document(document)

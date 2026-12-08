@@ -9,8 +9,9 @@ import unittest
 from home_panel_core import (CandidateConflict, IdentityMismatch, OutcomeUnknown, PanelConfigClient,
     PanelHTTPError, ProtocolError, Source, TransportError)
 from home_panel_core.json_codec import encode_document
-from home_panel_core.protocol import API, RuntimeStatus
-from home_panel_core.testing import (DEVICE_ID, DOCUMENT, STATUS, TOKEN, FakeTransport, metadata, response)
+from home_panel_core.candidate import _model
+from home_panel_core.protocol import API, RuntimeCapabilities, RuntimeStatus
+from home_panel_core.testing import (DEVICE_ID, DOCUMENT, STATUS, TOKEN, FakeTransport, capability_document, metadata, response)
 
 
 class UploadTransport(FakeTransport):
@@ -63,6 +64,30 @@ class CandidateTests(unittest.IsolatedAsyncioTestCase):
 
     def uploads(self):
         return [call for call in self.fake.calls if call[0:2] == ("POST", API + "upload")]
+
+    async def test_climate_candidate_accepts_only_negotiated_readback_and_primary_budget(self):
+        draft = json.loads(self.data)
+        draft["requires"].append("widget.climate")
+        card = {"id": "ac", "type": "climate", "settings": {"entity": "climate.test", "name": "AC"}}
+        draft["rooms"][0]["widgets"].append(card)
+        draft["rooms"][2]["widgets"].append(deepcopy(card))
+        cap = capability_document(self.fake.state, json_climate=True)
+        for field, val in (("subscriptions", 4), ("entity_bindings", 4)):
+            cap["limits"][field] = val
+        snapshot = replace(self.baseline, capabilities=RuntimeCapabilities.parse(cap))
+        encoded = encode_document(draft)
+        with self.assertRaises(ValueError):
+            await self.client.send_candidate(encoded, expected=self.baseline)
+        self.assertFalse(self.uploads())
+        self.assertEqual(_model(encoded, snapshot)[0], 40)
+        draft["rooms"][2]["widgets"][0]["settings"]["entity"] = "climate.other"
+        with self.assertRaises(ValueError):
+            _model(encode_document(draft), snapshot)
+        draft["rooms"][2]["widgets"][0]["settings"]["entity"] = "climate.test"
+        for room in (draft["rooms"][0], draft["rooms"][2]):
+            room["widgets"][0]["settings"]["climate"] = {"hvac_modes": [], "fan_modes": []}
+        with self.assertRaises(ValueError):
+            _model(encode_document(draft), snapshot)
 
     async def test_exact_send_and_same_candidate_noop_never_apply_or_change_loaded_ui(self):
         result = await self.client.send_candidate(self.data, expected=self.baseline)

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import HTTPResponse, Source
 from .json_codec import encode_document
-from .protocol import API, LIGHT_JSON_SOURCES, JSON_LIGHT_PROFILES
+from .protocol import API, CLIMATE_JSON_READBACK, LIGHT_JSON_SOURCES, JSON_LIGHT_PROFILES
 from .runtime_model.panel_actions import ACTION_ICONS
 from .runtime_model.panel_model import layout_keys, theme_keys
 
@@ -18,7 +18,7 @@ STATUS = Path(__file__).parent / "testing_data/runtime_management_status_v1.json
 DOCUMENT = json.loads((Path(__file__).parent / "testing_data/actions_v1.json").read_bytes())
 PILOT_FEATURES = frozenset({"rooms.v1", "style.v1", "widget.action", "action-pages.v1", "script-controls.v1"})
 
-def capability_document(state, *, readings=False, json_lights=False):
+def capability_document(state, *, readings=False, json_lights=False, json_climate=False):
     value = {"format": "home-panel-capabilities", "metadata_version": 1, "protocol_version": 1,
         "session_id": state["session_id"], "device_id": state["device_id"],
         "identity_source": "esp32-efuse-mac48", "target": "esp32-action-preview",
@@ -33,7 +33,7 @@ def capability_document(state, *, readings=False, json_lights=False):
         "runtime": {"preview_compiled": False, "production_rooms": False, "dispatch_enabled": False},
         "assets": {"source": "firmware", "upload": False, "inventory_complete": False},
         "authority": {"mode": "unmanaged", "enforced": False}, "deployment_ready": False, "management_ready": False}
-    if readings or json_lights:
+    if readings or json_lights or json_climate:
         value["target"] = "esp32-readings-preview"
         value["features"].extend(["widget.sensor", "widget.status", "sensor-groups.v1"])
         value["widget_types"].extend(["sensor", "status"])
@@ -43,6 +43,9 @@ def capability_document(state, *, readings=False, json_lights=False):
         value["runtime"]["preview_compiled"] = True
         value["validation"]["json_lights"] = {"profiles": sorted(JSON_LIGHT_PROFILES), "max_sources": 4,
                                                   "min_kelvin": 1000, "max_kelvin": 40000}
+    if json_climate:
+        value["features"].append(CLIMATE_JSON_READBACK)
+        value["runtime"]["preview_compiled"] = True
     return value
 
 

@@ -38,6 +38,27 @@ class SensorDraftTests(unittest.TestCase):
                 "settings":{"entity":"binary_sensor.plug_problem", "name":"Plug fault",
                             "device_class":"problem", **settings}}
 
+    def test_climate_is_negotiated_and_never_grouped_or_compact(self):
+        add = {"type": "put_climate", "room": "room", "target": "room", "id": "ac",
+               "settings": {"entity": "climate.test", "name": "AC", "unit": "\u00b0F"}}
+        self.assertEqual(self.run_edits(add)["errors"], ["capability"])
+        self.caps["features"].append("climate-json-readback.v1")
+        report = self.run_edits(add, self.sensor())
+        self.assertEqual(report["errors"], [])
+        doc = report["document"]
+        self.assertTrue(report["writable"])
+        self.assertIn("widget.climate", doc["requires"])
+        self.assertEqual(report["plans"][0]["height"], validate_document(doc)["room_content_height"]["room"])
+        self.assertEqual(self.run_edits({**add, "target": "actions"})["errors"], ["sensor_page"])
+        repeated = {**add, "target": "empty", "settings": {**add["settings"], "unit": "\u00b0C"}}
+        self.assertEqual(self.run_edits(repeated, document=doc)["errors"], ["climate_unit"])
+        move = self.run_edits({**add, "previous": "ac", "target": "empty"}, document=doc)
+        self.assertEqual(move["document"]["rooms"][2]["widgets"][0]["id"], "ac")
+        removed = self.run_edits({"type": "delete_climate", "room": "empty", "id": "ac"}, document=move["document"])
+        self.assertNotIn("widget.climate", removed["document"]["requires"])
+        self.caps["features"].remove("climate-json-readback.v1")
+        self.assertFalse(self.run_edits(document=doc)["writable"])
+
     def test_light_uses_only_negotiated_profile_and_counts_as_a_compact_tile(self):
         add = {"type":"put_light", "room":"room", "target":"room", "id":"known_light", "name":"Corner Light"}
         self.assertEqual(self.run_edits(add)["errors"], ["capability"])

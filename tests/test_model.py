@@ -30,7 +30,26 @@ class ModelTests(unittest.TestCase):
         for raw in (b'{"x":1,"x":2}', b'{"x":NaN}', b'{"x":"\\ud800"}'):
             with self.assertRaises(ValueError): decode_document(raw)
 
+    def test_climate_readback_uses_two_subscriptions_and_consistent_units(self):
+        doc = deepcopy(DOCUMENT)
+        doc["requires"].append("widget.climate")
+        card = {"id": "ac", "type": "climate", "settings": {"entity": "climate.ac", "name": "AC"}}
+        doc["rooms"][0]["widgets"] = [card]
+        doc["rooms"][2]["widgets"] = [deepcopy(card)]
+        before = validate_document(DOCUMENT)
+        report = validate_document(doc)
+        self.assertEqual(report["bindings"], before["bindings"] + 2)
+        self.assertEqual(report["room_content_height"]["room"], doc["style"]["layout"]["climate_card_height"])
+        for fields in ({"entity": "sensor.temp"}, {"entity": "climate." + "x" * 120}, {"unit": "C"},
+                       {"unit": "\u00b0F"}, {"allow_control": True}, {"climate": {}}):
+            changed = deepcopy(doc)
+            changed["rooms"][2]["widgets"][0]["settings"].update(fields)
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                validate_document(changed)
+        doc["rooms"][2]["widgets"][0]["settings"]["unit"] = "\u00b0C"
+        validate_document(doc)
+
     def test_packaged_asset_and_version(self):
-        self.assertEqual(home_panel_core.__version__, "0.1.8")
+        self.assertEqual(home_panel_core.__version__, "0.1.9")
         self.assertIn("export function", home_panel_core.asset_path("runtime-draft.mjs").read_text())
         with self.assertRaises(ValueError): home_panel_core.asset_path("../secrets.yaml")
