@@ -39,7 +39,8 @@ The firmware repository retains native C++/LVGL cross-language acceptance.
 
 ## Compatibility
 
-Development Core 0.1.9 adds the read-only JSON climate profile. The
+[Core 0.1.9](https://github.com/int0x19/home-panel-core/releases/tag/0.1.9)
+adds the JSON climate profile. The
 editor and candidate client require `climate-json-readback.v1` from the
 panel. The document uses `widget.climate` with an entity ID, label and
 optional temperature unit. It sends no climate commands and keeps the
