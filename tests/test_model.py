@@ -4,7 +4,8 @@ import unittest
 
 import home_panel_core
 from home_panel_core.json_codec import encode_document
-from home_panel_core.runtime_model.panel_runtime import decode_document, validate_document
+from home_panel_core.runtime_model.panel_runtime import decode_document, to_panel_config, validate_document
+from home_panel_core.runtime_model.socket_wire import decode_socket_scale, encode_socket_scale
 from home_panel_core.testing import DOCUMENT
 
 
@@ -50,6 +51,41 @@ class ModelTests(unittest.TestCase):
         validate_document(doc)
 
     def test_packaged_asset_and_version(self):
-        self.assertEqual(home_panel_core.__version__, "0.1.9")
+        self.assertEqual(home_panel_core.__version__, "0.1.10.dev0")
         self.assertIn("export function", home_panel_core.asset_path("runtime-draft.mjs").read_text())
         with self.assertRaises(ValueError): home_panel_core.asset_path("../secrets.yaml")
+
+    def test_socket_decimal_scale_round_trip_preserves_legacy_documents(self):
+        doc = deepcopy(DOCUMENT)
+        doc["rooms"] = doc["rooms"][:1]
+        doc["requires"].append("widget.socket")
+        power = {"entity": "sensor.meter", "kind": "numeric", "name": "Power",
+                 "unit": "W", "precision": 2, "scale": 0.125}
+        doc["rooms"][0]["widgets"] = [{"id": "plug", "type": "socket", "settings": {
+            "entity": "switch.plug", "name": "Socket", "widget": "socket", "socket": {"power": power},
+        }}]
+        before = validate_document(doc)
+        numeric = encode_document(doc)
+        self.assertIn(b'"scale":0.125', numeric)
+        power["scale"] = encode_socket_scale(power["scale"])
+        encoded = encode_document(doc)
+        self.assertIn(b'"scale":"0.125"', encoded)
+        parsed = decode_document(encoded)
+        after = validate_document(parsed)
+        for field in ("bindings", "widgets", "rooms", "room_content_height"):
+            self.assertEqual(after[field], before[field])
+        self.assertEqual(encode_document(parsed), encoded)
+        restored = to_panel_config(parsed)
+        self.assertEqual(restored["pages"]["room"]["entities"][0]["socket"]["power"]["scale"], 0.125)
+        self.assertEqual(power["scale"], "0.125")
+
+    def test_socket_decimal_scale_boundaries(self):
+        for value, text in ((1, "1"), (1000, "1000"), (0.001, "0.001"), (1e-12, "0.000000000001")):
+            self.assertEqual(encode_socket_scale(value), text)
+            self.assertEqual(decode_socket_scale(text), value)
+        for value in (2.0 ** -126, 3.40282346e38):
+            self.assertEqual(decode_socket_scale(encode_socket_scale(value)), value)
+        for text in ("0", "", "0.0", "01", "+1", "-1", ".125", "1.", "1.00", "1e-3",
+                     " 1", "0x1", "9" * 40, "0." + "0" * 39 + "1", "1" * 65):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                decode_socket_scale(text)

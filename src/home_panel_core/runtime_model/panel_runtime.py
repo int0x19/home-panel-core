@@ -15,11 +15,12 @@ from .panel_runtime_pages import (ACTION_PAGES_FEATURE, action_page_capacity, ro
                                  room_page_slices)
 from .panel_backlight import parse_backlight_settings
 from .panel_header import header_timezone
-from .panel_model import (layout_keys, light_tile_rows, parse_pages,
+from .panel_model import (SOCKET_DETAIL_READINGS, layout_keys, light_tile_rows, parse_pages,
                          display_name, validate_resolved_style, safe_id, sensor_group_rows, system_page_name,
                          theme_keys, validate_socket_layout)
 from .panel_plant import collect_plants, plant_tile_bindings
 from .panel_views import parse_views, validate_views_layout
+from .socket_wire import decode_socket_scale
 from ..json_codec import encode_document
 
 FORMAT = "home-panel-runtime"
@@ -213,6 +214,15 @@ def _legacy_settings(widget):
                     raise ValueError("Mode labels must be unique strings")
                 result[choice["label"]] = choice["value"]
             profile[field] = result
+    if kind == "socket" and isinstance(profile := settings.get("socket"), dict):
+        readings = [profile.get(key) for key in SOCKET_DETAIL_READINGS]
+        if isinstance(profile.get("sensors"), list):
+            readings.extend(profile["sensors"])
+        for reading in readings:
+            if isinstance(reading, dict) and isinstance(reading.get("scale"), str):
+                if reading.get("kind") != "numeric":
+                    raise ValueError("Socket wire scale requires an explicit numeric reading")
+                reading["scale"] = decode_socket_scale(reading["scale"])
     return settings
 
 

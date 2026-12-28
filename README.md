@@ -21,7 +21,7 @@ that those cases cannot silently skip. No browser is required by core tests.
 python -m venv .venv
 .venv/bin/python -m pip install setuptools wheel
 .venv/bin/python -m pip wheel --no-deps --no-build-isolation --wheel-dir dist .
-.venv/bin/python -m pip install --no-deps dist/home_panel_core-0.1.9-py3-none-any.whl
+.venv/bin/python -m pip install --no-deps dist/home_panel_core-0.1.10.dev0-py3-none-any.whl
 .venv/bin/python -m unittest discover -s tests -v
 # Optional loopback HTTP tests:
 .venv/bin/python -m pip install '.[http]'
@@ -38,6 +38,16 @@ for downstream acceptance. Its fixed IDs/key are test fixtures, not credentials.
 The firmware repository retains native C++/LVGL cross-language acceptance.
 
 ## Compatibility
+
+Development `0.1.10.dev0` accepts a decimal string in `scale` for explicitly
+numeric readings in a normalized room socket profile. For example, use
+`"0.125"` or `"1"` rather than JSON floating-point values in future device
+payloads. `runtime_model.socket_wire.encode_socket_scale` produces the form:
+at most 64 ASCII characters, no exponent, sign or redundant zeros, and a
+positive normal binary32 result. Legacy numerical scales still parse for
+local modeling and their canonical JSON bytes are not rewritten. Static YAML
+continues to use numbers. The existing device capability and consumer pins
+do not change in this development step.
 
 [Core 0.1.9](https://github.com/int0x19/home-panel-core/releases/tag/0.1.9)
 adds the JSON climate profile. The
