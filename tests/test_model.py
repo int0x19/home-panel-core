@@ -15,6 +15,7 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(report["rooms"], 3)
         self.assertEqual(report["widgets"], 3)
         self.assertFalse(report["deployment_ready"])
+        self.assertEqual(report["flash_bindings"], report["bindings"])
         self.assertEqual(decode_document(encode_document(DOCUMENT)), DOCUMENT)
 
     def test_full_geometry_ids_features_and_profiles(self):
@@ -40,6 +41,7 @@ class ModelTests(unittest.TestCase):
         before = validate_document(DOCUMENT)
         report = validate_document(doc)
         self.assertEqual(report["bindings"], before["bindings"] + 2)
+        self.assertEqual(report["flash_bindings"], before["flash_bindings"] + 1)
         self.assertEqual(report["room_content_height"]["room"], doc["style"]["layout"]["climate_card_height"])
         for fields in ({"entity": "sensor.temp"}, {"entity": "climate." + "x" * 120}, {"unit": "C"},
                        {"unit": "\u00b0F"}, {"allow_control": True}, {"climate": {}}):
@@ -49,6 +51,34 @@ class ModelTests(unittest.TestCase):
                 validate_document(changed)
         doc["rooms"][2]["widgets"][0]["settings"]["unit"] = "\u00b0C"
         validate_document(doc)
+
+    def test_flash_budget_keeps_appliance_attributes_and_coalesces_shared_sources(self):
+        doc = deepcopy(DOCUMENT)
+        doc["requires"] = sorted({*doc["requires"], "widget.climate", "widget.light", "widget.sensor",
+                                  "widget.humidifier", "widget.socket"})
+        first = doc["rooms"][0]
+        first["widgets"] = [
+            {"id": "thermometer", "type": "sensor", "settings": {"entity": "sensor.shared", "name": "Sensor"}},
+            {"id": "ac", "type": "climate", "settings": {"entity": "climate.ac", "name": "AC"}},
+            {"id": "light", "type": "light", "settings": {"entity": "light.rgb", "name": "Lamp",
+                                                         "light_type": "rgb_color_temp"}},
+            {"id": "simple", "type": "humidifier", "settings": {"entity": "humidifier.simple", "name": "Simple"}},
+        ]
+        second = doc["rooms"][1]
+        second["kind"] = "room"
+        second["widgets"] = [
+            {"id": "tank", "type": "humidifier", "settings": {"entity": "humidifier.tank", "name": "Tank",
+                "humidifier": {"water_entity": "sensor.shared", "water_attribute": "tank",
+                               "modes": [{"label": "Auto", "value": "Auto"}]}}},
+            {"id": "plug", "type": "socket", "settings": {"entity": "switch.plug", "name": "Plug", "widget": "socket",
+                "socket": {"power": {"entity": "sensor.shared"}, "sensors": [
+                    {"entity": "sensor.shared", "attribute": "tank", "kind": "text", "name": "Tank"}]}}},
+        ]
+        repeat = deepcopy(first["widgets"][3])
+        repeat["settings"]["name"] = "Repeated"
+        doc["rooms"][2]["widgets"] = [repeat, deepcopy(second["widgets"][1])]
+        report = validate_document(doc)
+        self.assertEqual((report["bindings"], report["flash_bindings"]), (18, 12))
 
     def test_packaged_asset_and_version(self):
         self.assertEqual(home_panel_core.__version__, "0.1.10.dev0")

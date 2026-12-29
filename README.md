@@ -39,6 +39,13 @@ The firmware repository retains native C++/LVGL cross-language acceptance.
 
 ## Compatibility
 
+The host validation report separates logical `bindings` (entity/attribute
+sources) from `flash_bindings` (model capacity of a room-only document). The
+flash decoder counts ordinary light and climate widgets by entity and
+includes auxiliary appliance attributes. Candidate Send checks that count
+against `entity_bindings` and still requires the advertised widget
+capabilities. It does not estimate physical Native API subscriptions.
+
 Development `0.1.10.dev0` accepts a decimal string in `scale` for explicitly
 numeric readings in a normalized room socket profile. For example, use
 `"0.125"` or `"1"` rather than JSON floating-point values in future device

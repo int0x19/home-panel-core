@@ -45,6 +45,16 @@ class ProtocolTests(unittest.TestCase):
         doc["rooms"][-1]["widgets"] = [deepcopy(doc["rooms"][0]["widgets"][0])]
         data = encode_document(doc)
         self.assertEqual(_model(data, snapshot(advertised)), (doc["revision"], hashlib.sha256(data).hexdigest()))
+        budget = validate_document(doc)["flash_bindings"]
+        self.assertEqual(budget, 7)  # Four lights and three existing script bindings.
+        for limit in (budget, budget - 1):
+            limited = deepcopy(advertised)
+            limited["limits"].update(entity_bindings=limit, subscriptions=limit)
+            if limit == budget:
+                self.assertEqual(_model(data, snapshot(limited))[0], doc["revision"])
+            else:
+                with self.assertRaises(ValueError):
+                    _model(data, snapshot(limited))
         with self.assertRaises(ValueError):
             _model(data, snapshot(capability_document(state, readings=True)))
         for variant in ("fifth", "conflict", "same_room", "kelvin", "feature", "rgbw"):

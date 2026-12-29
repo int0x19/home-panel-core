@@ -33,7 +33,7 @@ def _same_import(expected, actual):
         raise CandidateConflict("Imported panel snapshot changed; reload and review the draft")
 
 
-def _light_bindings(document, caps, compiled):
+def _check_compiled_lights(document, caps, compiled):
     if compiled is None:
         raise ValueError
     sources = {}
@@ -53,7 +53,6 @@ def _light_bindings(document, caps, compiled):
             placements += 1
     if placements != 1 and not (caps.mixed_light_sources and len(sources) == 2 and compiled.entity in sources):
         raise ValueError
-    return len(sources)
 
 
 def _model(data, snapshot):
@@ -61,7 +60,7 @@ def _model(data, snapshot):
     limits = replace(DEFAULT_LIMITS, **{name: caps.limit(key) for name, key in (
         ("document_bytes", "document_bytes"), ("rooms", "rooms"), ("room_pages", "room_pages"),
         ("widgets", "widgets"), ("views", "views"), ("attention_sources", "attention_sources"),
-        ("bindings", "entity_bindings"), ("string_bytes", "string_bytes"), ("depth", "depth"), ("nodes", "nodes"))})
+        ("string_bytes", "string_bytes"), ("depth", "depth"), ("nodes", "nodes"))})
     try:
         document = decode_document(data, limits)
         # The marker is transport metadata, not a document feature.
@@ -73,29 +72,23 @@ def _model(data, snapshot):
                           and "widget.light" in document["requires"])
         if requires_light and (light is not None or json_lights is not None):
             features |= {"widget.light"}
-            # Allow the maximum attribute inventory while parsing, then deduct
-            # four for each actual light binding (never for an unused slot).
-            extra = 4 * json_lights.max_sources if json_lights is not None else 8 if caps.mixed_light_sources else 4
-            limits = replace(limits, bindings=limits.bindings + extra)
         requires_climate = (isinstance(document, dict) and isinstance(document.get("requires"), list)
                             and "widget.climate" in document["requires"])
         if requires_climate and caps.json_climate:
             features |= {"widget.climate"}
-            # The wire has two HA subscriptions per climate, but flash limits
-            # the number of unique entity IDs. Enforce that limit after parsing.
-            limits = replace(limits, bindings=limits.bindings + caps.limit("entity_bindings"))
         report = validate_document(document, limits=limits, supported_features=features)
+        # The legacy subscriptions field is an alias, not a transport ceiling.
+        if report["flash_bindings"] is None or report["flash_bindings"] > caps.limit("entity_bindings"):
+            raise ValueError
         if requires_climate:
-            widgets = [widget for room in document["rooms"] for widget in room["widgets"]]
-            climates = [widget["settings"] for widget in widgets if widget["type"] == "climate"]
-            if (not climates or any("climate" in settings for settings in climates) or
-                    len({widget["settings"]["entity"] for widget in widgets}) > caps.limit("entity_bindings")):
+            climates = [widget["settings"] for room in document["rooms"] for widget in room["widgets"]
+                        if widget["type"] == "climate"]
+            if not climates or any("climate" in settings for settings in climates):
                 raise ValueError
         if requires_light and json_lights is not None:
-            _check_json_lights(document, caps, json_lights)
+            _check_json_lights(document, json_lights)
         elif requires_light:
-            if report["bindings"] - 4 * _light_bindings(document, caps, light) > caps.limit("entity_bindings"):
-                raise ValueError
+            _check_compiled_lights(document, caps, light)
         if encode_document(document) != data:
             raise ValueError
     except (ValueError, ProtocolError):
@@ -103,9 +96,8 @@ def _model(data, snapshot):
     return report["revision"], report["sha256"]
 
 
-def _check_json_lights(document, caps, inventory):
+def _check_json_lights(document, inventory):
     sources = {}
-    entities = set()
     for room in document["rooms"]:
         local = set()
         for widget in room["widgets"]:
@@ -114,13 +106,11 @@ def _check_json_lights(document, caps, inventory):
             if entity in local:
                 raise ValueError
             local.add(entity)
-            entities.add(entity)
             if widget["type"] == "light":
                 profile = inventory.profile({key: value for key, value in settings.items() if key != "name"})
                 if profile != sources.setdefault(entity, profile):
                     raise ValueError
-    # Flash counts unique primary sources, not the HA attribute subscriptions.
-    if not 0 < len(sources) <= inventory.max_sources or len(entities) > caps.limit("entity_bindings"):
+    if not 0 < len(sources) <= inventory.max_sources:
         raise ValueError
 
 

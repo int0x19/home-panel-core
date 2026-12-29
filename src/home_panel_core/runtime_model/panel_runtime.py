@@ -251,8 +251,8 @@ def _room_height(page, style):
     return sum(heights) + max(0, len(heights) - 1) * style["card_gap"]
 
 
-def _bindings(pages, views, attention, climate_readback):
-    """Count distinct logical HA entity/attribute sources, shared across consumers."""
+def _bindings(pages, views, attention, climate_readback, *, flash=False):
+    """Collect logical HA sources, or the flash decoder's room binding units."""
     bindings = set()
     def add(entity, attribute=""):
         if entity:
@@ -263,7 +263,7 @@ def _bindings(pages, views, attention, climate_readback):
             if e.is_socket:
                 for _, reading in e.socket.metric_items:
                     add(reading.entity, reading.attribute)
-            elif e.domain == "light":
+            elif e.domain == "light" and not flash:
                 add(e.entity_id, "brightness")
                 if e.has_color_temperature:
                     add(e.entity_id, "color_temp_kelvin")
@@ -271,7 +271,7 @@ def _bindings(pages, views, attention, climate_readback):
                     add(e.entity_id, "rgbw_color" if e.light_type == "rgbw" else "rgb_color")
                 if e.light_type == "rgb_color_temp":
                     add(e.entity_id, "color_mode")
-            elif e.domain == "climate":
+            elif e.domain == "climate" and not flash:
                 add(e.entity_id, "temperature")
                 if e.entity_id not in climate_readback:
                     for attr in ("current_temperature", "last_on_mode"):
@@ -279,11 +279,17 @@ def _bindings(pages, views, attention, climate_readback):
                     if e.climate.fan_modes:
                         add(e.entity_id, "fan_mode")
             elif e.domain == "humidifier":
-                for attr in ("current_humidity", "humidity", "mode"):
+                for attr in ("current_humidity", "humidity"):
                     add(e.entity_id, attr)
+                if e.humidifier.modes or not flash:
+                    add(e.entity_id, "mode")
                 add(e.humidifier.water_entity, e.humidifier.water_attribute)
                 for extra in e.humidifier.extras:
                     add(extra.entity, extra.attribute)
+    if flash:
+        # Only appliance attributes consume the native model ceiling, even
+        # when a light or climate callback already delivers that attribute.
+        return bindings
     for view in views:
         for widget in view.widgets:
             for reading in widget.sensors:
@@ -447,13 +453,17 @@ def _validate_document(document, limits, supported_features):
     rendered_pages = sum(len(heights) for heights in page_heights.values())
     if rendered_pages > limits.room_pages:
         raise ValueError("Configuration exceeds rendered room page budget")
-    bindings = _bindings(pages, views, parsed_attention, {entity for entity, unit in climate_units.items() if unit})
+    climate_readback = {entity for entity, unit in climate_units.items() if unit}
+    bindings = _bindings(pages, views, parsed_attention, climate_readback)
     if len(bindings) > limits.bindings:
         raise ValueError("Configuration exceeds coalesced binding budget")
+    flash_bindings = (None if views or parsed_attention.sources else
+                      len(_bindings(pages, views, parsed_attention, climate_readback, flash=True)))
     data = encode_document(document)
     return {"schema_version": SCHEMA_VERSION, "revision": document["revision"], "bytes": len(data),
             "sha256": hashlib.sha256(data).hexdigest(), "rooms": len(pages), "widgets": widget_count,
             "views": len(views), "attention_sources": len(parsed_attention.sources), "bindings": len(bindings),
+            "flash_bindings": flash_bindings,
             "room_content_height": room_heights, "room_available_height": available,
             "room_page_heights": page_heights, "room_pages": rendered_pages,
             "max_actions_per_page": action_page_capacity(style),
