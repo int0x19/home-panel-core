@@ -1,5 +1,12 @@
 # Shared Core Roadmap
 
+Development 0.1.10 recognizes `appliance-json-readback.v1` with a separate
+typed inventory. Guarded Send and Apply check normalized appliance wire
+profiles, consistent repeats, device counts and the native binding ceiling.
+Default firmware without that marker still rejects these widget types for
+Send. This does not enable appliance controls, ship an HA editor, or change
+the released HA pin.
+
 Development 0.1.8 negotiates `light-json-sources.v1` for the System-only
 firmware. The separate typed inventory covers dimmer, white-temperature,
 RGB and combined sources. Core and the shared editor enforce one consistent

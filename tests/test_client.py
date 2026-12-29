@@ -8,13 +8,99 @@ import json
 import unittest
 
 from home_panel_core import (HTTPResponse, IdentityMismatch, OutcomeUnknown, PanelConfigClient, PanelHTTPError, ProtocolError, RuntimeCapabilities, RuntimeStatus, Source, TransportError)
-from home_panel_core.protocol import API, LIGHT_JSON_SOURCES, LIGHT_MIXED_SOURCES, LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, RuntimeSnapshot, json_object
+from home_panel_core.protocol import (
+    API, APPLIANCE_JSON_READBACK, LIGHT_JSON_SOURCES, LIGHT_MIXED_SOURCES, LIGHT_READBACK_WRITE,
+    LIGHT_RUNTIME_SOURCE, RuntimeSnapshot, json_object,
+)
 from home_panel_core.candidate import _model
 from home_panel_core.json_codec import encode_document
 from home_panel_core.runtime_model.panel_runtime import validate_document
 from home_panel_core.testing import DEVICE_ID, TOKEN, STATUS, DOCUMENT, PILOT_FEATURES, FakeTransport, capability_document, response, metadata
 
 class ProtocolTests(unittest.TestCase):
+    def test_json_appliance_markers_limits_and_canonical_wire_profiles(self):
+        state = FakeTransport(with_capabilities=True).state
+        baseline = capability_document(state, readings=True)
+        advertised = deepcopy(baseline)
+        advertised["runtime"]["preview_compiled"] = True
+        advertised["limits"].update(widgets=32, entity_bindings=32, subscriptions=32)
+        advertised["features"].append(APPLIANCE_JSON_READBACK)
+        advertised["validation"]["json_appliances"] = {"max_humidifiers": 2, "max_sockets": 1}
+
+        def snapshot(caps):
+            return RuntimeSnapshot(RuntimeStatus.parse(state), RuntimeCapabilities.parse(caps))
+
+        caps = snapshot(advertised).capabilities
+        self.assertEqual(caps.validation.json_appliances.max_humidifiers, 2)
+        self.assertFalse(caps.deployment_ready)
+        self.assertNotIn("widget.humidifier", caps.features)
+        for issue in ("marker", "inventory", "limits", "bare_feature", "preview"):
+            broken = deepcopy(advertised)
+            if issue == "marker":
+                broken["features"].remove(APPLIANCE_JSON_READBACK)
+            elif issue == "inventory":
+                del broken["validation"]["json_appliances"]
+            elif issue == "limits":
+                broken["validation"]["json_appliances"]["max_sockets"] = 2
+            elif issue == "bare_feature":
+                broken["features"].append("widget.socket")
+            else:
+                broken["runtime"]["preview_compiled"] = False
+            with self.subTest(issue=issue), self.assertRaises(ProtocolError):
+                snapshot(broken)
+
+        doc = deepcopy(DOCUMENT)
+        doc["requires"] = sorted({*doc["requires"], "widget.humidifier", "widget.socket"})
+        cards = [
+            {"id": "humidifier", "type": "humidifier",
+             "settings": {"entity": "humidifier.basic", "name": "Humidifier"}},
+            {"id": "humidifier2", "type": "humidifier", "settings": {"entity": "humidifier.tank", "name": "Tank",
+                "humidifier": {"water_entity": "sensor.tank", "modes": [{"label": "Auto", "value": "Auto"}]}}},
+            {"id": "socket", "type": "socket", "settings": {"entity": "switch.plug", "name": "Plug",
+                "widget": "socket", "socket": {"power": {"entity": "sensor.plug_power", "name": "Power",
+                    "kind": "numeric", "scale": "1", "precision": 1, "unit": "W"}}}},
+        ]
+        doc["rooms"][0]["widgets"] = cards
+        repeat = deepcopy(cards[1])
+        repeat["settings"]["name"] = "Another room"
+        doc["rooms"][2]["widgets"] = [repeat]
+        wire = encode_document(doc)
+        self.assertEqual(_model(wire, snapshot(advertised))[0], doc["revision"])
+        with self.assertRaises(ValueError):
+            _model(wire, snapshot(baseline))
+        budget = validate_document(doc)["flash_bindings"]
+        self.assertEqual(budget, 13)
+        for limit in (budget, budget - 1):
+            limited = deepcopy(advertised)
+            limited["limits"].update(entity_bindings=limit, subscriptions=limit)
+            if limit == budget:
+                self.assertEqual(_model(wire, snapshot(limited))[0], doc["revision"])
+            else:
+                with self.assertRaises(ValueError):
+                    _model(wire, snapshot(limited))
+        for issue in ("numeric_scale", "no_unit", "third_humidifier", "second_socket", "conflicting_repeat",
+                      "duplicate", "marker_in_document"):
+            broken = deepcopy(doc)
+            power = broken["rooms"][0]["widgets"][2]["settings"]["socket"]["power"]
+            last = broken["rooms"][2]["widgets"]
+            if issue == "numeric_scale":
+                power["scale"] = 1
+            elif issue == "no_unit":
+                del power["unit"]
+            elif issue == "third_humidifier":
+                last[0]["settings"]["entity"] = "humidifier.third"
+            elif issue == "second_socket":
+                last.append(deepcopy(cards[2]))
+                last[-1]["settings"]["entity"] = "switch.another"
+            elif issue == "conflicting_repeat":
+                last[0]["settings"]["humidifier"]["water_entity"] = "sensor.other"
+            elif issue == "duplicate":
+                broken["rooms"][0]["widgets"].append({**repeat, "id": "duplicate"})
+            else:
+                broken["requires"].append(APPLIANCE_JSON_READBACK)
+            with self.subTest(issue=issue), self.assertRaises(ValueError):
+                _model(encode_document(broken), snapshot(advertised))
+
     def test_json_lights_inventory_and_unique_source_budget(self):
         state = FakeTransport(with_capabilities=True).state
         advertised = capability_document(state, json_lights=True)

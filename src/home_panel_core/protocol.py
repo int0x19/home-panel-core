@@ -15,6 +15,7 @@ LIGHT_RUNTIME_SOURCE = "light-runtime-source.v1"
 LIGHT_MIXED_SOURCES = "light-mixed-sources.v1"
 LIGHT_JSON_SOURCES = "light-json-sources.v1"
 CLIMATE_JSON_READBACK = "climate-json-readback.v1"
+APPLIANCE_JSON_READBACK = "appliance-json-readback.v1"
 JSON_LIGHT_PROFILES = frozenset({"dimmer", "color_temp", "rgb", "rgb_color_temp"})
 UINT32_MAX = 4294967295
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -378,6 +379,19 @@ class JsonLightInventory:
 
 
 @dataclass(frozen=True)
+class JsonApplianceInventory:
+    max_humidifiers: int
+    max_sockets: int
+
+    @classmethod
+    def parse(cls, value):
+        if not isinstance(value, dict) or set(value) != {"max_humidifiers", "max_sockets"}:
+            raise ProtocolError("Invalid JSON appliance inventory")
+        return cls(integer(value["max_humidifiers"], "humidifier source limit", 1, 2),
+                   integer(value["max_sockets"], "socket source limit", 1, 1))
+
+
+@dataclass(frozen=True)
 class DecoderInventory:
     action_icons: tuple[str, ...]
     interactions: tuple[str, ...]
@@ -386,6 +400,7 @@ class DecoderInventory:
     theme_keys: tuple[str, ...]
     read_only_light: ReadOnlyLight | None = None
     json_lights: JsonLightInventory | None = None
+    json_appliances: JsonApplianceInventory | None = None
 
     @classmethod
     def parse(cls, value):
@@ -399,11 +414,13 @@ class DecoderInventory:
             raise ProtocolError("Duplicate font size")
         light = value.get("read_only_light")
         json_lights = value.get("json_lights")
+        json_appliances = value.get("json_appliances")
         return cls(names(value.get("action_icons"), "action icons", 64),
                    names(value.get("interactions"), "action interactions", 16), fonts,
                    names(value.get("layout_keys"), "layout keys"), names(value.get("theme_keys"), "theme keys"),
                    ReadOnlyLight.parse(light) if light is not None else None,
-                   JsonLightInventory.parse(json_lights) if json_lights is not None else None)
+                   JsonLightInventory.parse(json_lights) if json_lights is not None else None,
+                   JsonApplianceInventory.parse(json_appliances) if json_appliances is not None else None)
 
 
 @dataclass(frozen=True)
@@ -511,6 +528,11 @@ class RuntimeCapabilities:
                 value["target"] != "esp32-readings-preview" or not preview or 1 not in schemas or
                 validation.read_only_light is not None)):
             raise ProtocolError("Inconsistent JSON climate capability profile")
+        if ((APPLIANCE_JSON_READBACK in features) != (validation.json_appliances is not None) or
+                {"widget.humidifier", "widget.socket"} & features or
+                (validation.json_appliances is not None and (value["target"] != "esp32-readings-preview" or
+                 not preview or 1 not in schemas or validation.read_only_light is not None))):
+            raise ProtocolError("Inconsistent JSON appliance capability profile")
         return cls(device_identifier(value.get("device_id")), nonce(value.get("session_id")), schemas,
                    features, widgets, names(value.get("room_kinds"), "room kinds", 16),
                    integer(display.get("width"), "display width", 1, 4096),

@@ -5,13 +5,15 @@ from dataclasses import replace
 
 from .json_codec import encode_document
 from .protocol import (
-    CLIMATE_JSON_READBACK,
+    APPLIANCE_JSON_READBACK, CLIMATE_JSON_READBACK,
     LIGHT_JSON_SOURCES, LIGHT_MIXED_SOURCES, LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, MAX_DOCUMENT_BYTES, UINT32_MAX,
     CandidateConflict, CandidateSendResult, FileInfo,
     IdentityMismatch, OutcomeUnknown, PanelError, PanelHTTPError, ProtocolError,
     RuntimeSnapshot, Source, TransportError,
 )
 from .runtime_model.panel_runtime import DEFAULT_LIMITS, decode_document, validate_document
+from .runtime_model.panel_model import SOCKET_DETAIL_READINGS
+from .runtime_model.socket_wire import decode_socket_scale
 
 
 def _ready(snapshot):
@@ -65,7 +67,11 @@ def _model(data, snapshot):
         document = decode_document(data, limits)
         # The marker is transport metadata, not a document feature.
         features = caps.features - {CLIMATE_JSON_READBACK, LIGHT_READBACK_WRITE, LIGHT_RUNTIME_SOURCE, LIGHT_MIXED_SOURCES,
-                                    LIGHT_JSON_SOURCES, "widget.light"}
+                                    LIGHT_JSON_SOURCES, APPLIANCE_JSON_READBACK, "widget.light",
+                                    "widget.humidifier", "widget.socket"}
+        appliances = caps.validation.json_appliances
+        if appliances is not None:
+            features |= {"widget.humidifier", "widget.socket"}
         light = caps.validation.read_only_light if LIGHT_READBACK_WRITE in caps.features else None
         json_lights = caps.validation.json_lights if LIGHT_JSON_SOURCES in caps.features else None
         requires_light = (isinstance(document, dict) and isinstance(document.get("requires"), list)
@@ -89,6 +95,8 @@ def _model(data, snapshot):
             _check_json_lights(document, json_lights)
         elif requires_light:
             _check_compiled_lights(document, caps, light)
+        if appliances is not None:
+            _check_json_appliances(document, appliances)
         if encode_document(document) != data:
             raise ValueError
     except (ValueError, ProtocolError):
@@ -111,6 +119,54 @@ def _check_json_lights(document, inventory):
                 if profile != sources.setdefault(entity, profile):
                     raise ValueError
     if not 0 < len(sources) <= inventory.max_sources:
+        raise ValueError
+
+
+def _check_json_appliances(document, inventory):
+    """After host model validation, enforce the narrower appliance wire grammar."""
+    profiles = {"humidifier": {}, "socket": {}}
+    for room in document["rooms"]:
+        local = set()
+        for widget in room["widgets"]:
+            kind = widget["type"]
+            if kind not in profiles:
+                continue
+            settings = widget["settings"]
+            entity = settings["entity"]
+            profile = settings.get(kind, {})
+            signature = {k: v for k, v in settings.items() if k != "name"}
+            if (len(entity) > 127 or entity in local or
+                    signature != profiles[kind].setdefault(entity, signature)):
+                raise ValueError
+            local.add(entity)
+            if kind == "humidifier":
+                for key in ("water_low", "water_normal", "water_full"):
+                    if key in profile and not -(2**31) <= profile[key] < 2**31:
+                        raise ValueError
+                if len(profile.get("water_entity", "")) > 127:
+                    raise ValueError
+                if any(mode["value"].lower() == "off" or len(mode["value"].encode()) >= 128
+                       for mode in profile.get("modes", ())):
+                    raise ValueError
+                if any(len(extra["entity"]) > 127 or not extra.get("name", "").strip()
+                       for extra in profile.get("extras", ())):
+                    raise ValueError
+            else:
+                readings = [profile[k] for k in SOCKET_DETAIL_READINGS if k in profile]
+                readings.extend(profile.get("sensors", ()))
+                for reading in readings:
+                    if (not isinstance(reading, dict) or not {"entity", "name", "kind"} <= reading.keys() or
+                            len(reading["entity"]) > 127):
+                        raise ValueError
+                    if reading["kind"] == "numeric":
+                        decode_socket_scale(reading.get("scale"))
+                        if "precision" not in reading:
+                            raise ValueError
+                    elif "scale" in reading:
+                        raise ValueError
+                if any("unit" not in profile[k] for k in SOCKET_DETAIL_READINGS if k in profile):
+                    raise ValueError
+    if len(profiles["humidifier"]) > inventory.max_humidifiers or len(profiles["socket"]) > inventory.max_sockets:
         raise ValueError
 
 
