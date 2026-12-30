@@ -1,5 +1,9 @@
 // Logical edits only. The shared native validator remains authoritative.
-const OWNED_FEATURES = ['widget.action', 'action-pages.v1', 'script-controls.v1', 'widget.sensor', 'sensor-groups.v1', 'widget.status', 'widget.light', 'widget.climate'];
+const APPLIANCES = ['humidifier', 'socket'];
+const APPLIANCE_READBACK = 'appliance-json-readback.v1';
+const SOCKET_UNITS = {power:'W', voltage:'V', current:'A', energy:'kWh'};
+const OWNED_FEATURES = ['widget.action', 'action-pages.v1', 'script-controls.v1', 'widget.sensor', 'sensor-groups.v1', 'widget.status', 'widget.light', 'widget.climate',
+  ...APPLIANCES.map(k => 'widget.' + k)];
 const ACTION_FIELDS = new Set(['entity', 'name', 'icon', 'interaction', 'enabled', 'allow_stop']);
 const SENSOR_FIELDS = new Set(['entity', 'name', 'unit', 'device_class', 'group']);
 const STATUS_FIELDS = new Set(['entity', 'name', 'device_class']);
@@ -10,7 +14,7 @@ const ID = /^[a-z_][a-z0-9_]{0,63}$/;
 const LIGHT_ENTITY = /^light\.[a-z0-9_]+$/;
 const LIGHT_CAPABILITIES = ['light-readback-write.v1', 'light-runtime-source.v1', 'light-mixed-sources.v1', 'light-json-sources.v1'];
 const JSON_LIGHT_TYPES = ['dimmer', 'color_temp', 'rgb', 'rgb_color_temp'];
-const compact = widget => widget?.type === 'action' || widget?.type === 'light';
+const compact = widget => ['action', 'light', 'socket'].includes(widget?.type);
 export class DraftError extends Error {
   constructor(code) { super(code); this.code = code; }
 }
@@ -35,6 +39,7 @@ export function normalizedDraft(document) {
     ...(doc.rooms.some(r => r.widgets.some(w => w.type === 'light')) ||
       doc.views?.some(v => v.definition.widgets.some(w => w.type === 'light')) ? ['widget.light'] : []),
     ...(doc.rooms.some(r => r.widgets.some(w => w.type === 'climate')) ? ['widget.climate'] : []),
+    ...APPLIANCES.filter(k => doc.rooms.some(r => r.widgets.some(w => w.type === k))).map(k => 'widget.' + k),
     ...(doc.rooms.some(r => Object.keys(r.groups).length) ? ['sensor-groups.v1'] : []),
     ...(doc.rooms.some(r => r.widgets.some(w => w.type === 'action' && Object.hasOwn(w.settings, 'allow_stop'))) ? ['script-controls.v1'] : [])])].sort();
   return doc;
@@ -211,10 +216,126 @@ function climatePolicy(document, caps) {
   }
   return units.size > 0;
 }
+export function supportsAppliance(kind, caps) {
+  const limits = caps?.validation?.json_appliances;
+  return APPLIANCES.includes(kind) && caps?.features?.includes(APPLIANCE_READBACK) &&
+    Number.isInteger(limits?.max_humidifiers) && limits.max_humidifiers >= 1 && limits.max_humidifiers <= 2 &&
+    limits.max_sockets === 1;
+}
+function applianceSettings(settings, kind, caps) {
+  if (!supportsAppliance(kind, caps)) fail('capability');
+  const object = (v, keys) => {
+    if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).some(k => !keys.includes(k))) fail('appliance_fields');
+  };
+  const limit = caps.limits.string_bytes;
+  const entity = (value, pattern = /^[a-z_][a-z0-9_]*\.[a-z0-9_]+$/) => {
+    if (typeof value !== 'string' || value.length > 127 || /[\r\n]/.test(value) || !pattern.test(value)) fail('entity');
+  };
+  const ranged = (value, min, max) => {
+    if (!Number.isInteger(value) || value < min || value > max) fail('appliance_fields');
+  };
+  object(settings, ['entity', 'name', kind, ...(kind === 'socket' ? ['widget'] : [])]);
+  text(settings.name, limit);
+  entity(settings.entity, kind === 'socket' ? /^switch\.[a-z0-9_]+$/ : /^humidifier\.[a-z0-9_]+$/);
+  const profile = Object.hasOwn(settings, kind) ? settings[kind] : {};
+  if (kind === 'humidifier') {
+    object(profile, ['humidity_min', 'humidity_max', 'humidity_step', 'modes', 'card_modes',
+      'water_entity', 'water_attribute', 'water_low', 'water_normal', 'water_full', 'extras']);
+    const {humidity_min = 0, humidity_max = 100, humidity_step = 5, water_entity = '',
+      water_attribute = '', water_low = 0, water_normal = 1, water_full = 2, modes = [], extras = []} = profile;
+    ranged(humidity_min, 0, 99); ranged(humidity_max, humidity_min + 1, 100);
+    ranged(humidity_step, 1, humidity_max - humidity_min);
+    for (const value of [water_low, water_normal, water_full]) ranged(value, -2147483648, 2147483647);
+    if (new Set([water_low, water_normal, water_full]).size !== 3) fail('appliance_fields');
+    if (water_entity !== '') entity(water_entity, /^sensor\.[a-z0-9_]+$/);
+    text(water_attribute, limit, true);
+    if (!water_entity && water_attribute) fail('appliance_fields');
+    if (!Array.isArray(modes) || modes.length > 7 || !Array.isArray(extras) || extras.length > 8) fail('appliance_fields');
+    const values = new Set(), labels = new Set(), sources = new Set();
+    for (const mode of modes) {
+      object(mode, ['label', 'value']);
+      text(mode.label, limit); text(mode.value, Math.min(127, limit));
+      if (mode.value.toLowerCase() === 'off' || values.has(mode.value) || labels.has(mode.label)) fail('appliance_fields');
+      values.add(mode.value); labels.add(mode.label);
+    }
+    const quick = profile.card_modes === undefined ? [...values] : profile.card_modes;
+    if (!Array.isArray(quick) || new Set(quick).size !== quick.length || quick.some(mode => !values.has(mode))) fail('appliance_fields');
+    for (const extra of extras) {
+      object(extra, ['entity', 'name', 'attribute', 'unit']);
+      entity(extra.entity, /^(sensor|binary_sensor|switch)\.[a-z0-9_]+$/);
+      text(extra.name, limit); text(extra.attribute ?? '', limit, true); text(extra.unit ?? '', limit, true);
+      const key = JSON.stringify([extra.entity, extra.attribute || '']);
+      if ((extra.entity.startsWith('switch.') && extra.attribute) || sources.has(key)) fail('appliance_fields');
+      sources.add(key);
+    }
+  } else {
+    object(profile, [...Object.keys(SOCKET_UNITS), 'sensors']);
+    const extras = Object.hasOwn(profile, 'sensors') ? profile.sensors : [];
+    if (settings.widget !== 'socket' || !Array.isArray(extras) || extras.length > 12) fail('appliance_fields');
+    const metric = (v, unit) => {
+      object(v, ['entity', 'name', 'kind', 'attribute', 'unit', 'scale', 'precision']);
+      entity(v.entity); text(v.name, limit); text(v.attribute ?? '', limit, true); text(v.unit ?? '', limit, true);
+      if (unit && (v.unit !== unit || v.kind !== 'numeric')) fail('appliance_fields');
+      if (v.kind === 'numeric') {
+        const scale = Math.fround(Number(v.scale));
+        if ((!v.attribute && !v.entity.startsWith('sensor.')) ||
+            typeof v.scale !== 'string' || v.scale.length > 64 ||
+            !/^(?:0|[1-9][0-9]*)(?:\.[0-9]*[1-9])?$/.test(v.scale) || !Number.isFinite(scale) || scale < 2 ** -126) fail('appliance_fields');
+        ranged(v.precision, 0, 6);
+      } else if (!['binary', 'text'].includes(v.kind) || 'scale' in v || 'precision' in v || v.unit) fail('appliance_fields');
+    };
+    for (const [key, unit] of Object.entries(SOCKET_UNITS)) if (Object.hasOwn(profile, key)) metric(profile[key], unit);
+    for (const reading of extras) metric(reading);
+  }
+}
+export function editableAppliance(widget, caps) {
+  if (!widget || Object.keys(widget).some(k => !['id', 'type', 'settings'].includes(k))) return false;
+  try { applianceSettings(widget.settings, widget.type, caps); return true; } catch { return false; }
+}
+function appliancePolicy(document, caps) {
+  const bindings = {humidifier:new Map(), socket:new Map()};
+  const sorted = (_, value) => value && typeof value === 'object' && !Array.isArray(value) ?
+    Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]])) : value;
+  for (const room of document.rooms) {
+    const local = new Set();
+    for (const widget of room.widgets) {
+      if (!APPLIANCES.includes(widget.type)) continue;
+      if (room.kind === 'actions' || !editableAppliance(widget, caps)) return false;
+      const {name, ...settings} = widget.settings, {entity} = settings;
+      const signature = JSON.stringify(settings, sorted), profiles = bindings[widget.type];
+      if (local.has(entity) || (profiles.has(entity) && profiles.get(entity) !== signature)) return false;
+      local.add(entity); profiles.set(entity, signature);
+    }
+  }
+  const limits = caps.validation.json_appliances || {};
+  return APPLIANCES.every(k => !bindings[k].size || bindings[k].size <= limits['max_' + k + 's']);
+}
+function nativeBindings(doc) {
+  const keys = new Set();
+  const add = (entity, attribute = '') => { if (entity) keys.add(JSON.stringify([entity, attribute])); };
+  for (const {widgets} of doc.rooms) for (const {type, settings:s} of widgets) {
+    add(s.entity);
+    if (type === 'humidifier') {
+      const h = s.humidifier || {};
+      add(s.entity, 'current_humidity'); add(s.entity, 'humidity');
+      if (h.modes?.length) add(s.entity, 'mode');
+      add(h.water_entity, h.water_attribute);
+      for (const e of h.extras || []) add(e.entity, e.attribute);
+    } else if (type === 'socket') {
+      const p = s.socket || {};
+      for (const e of [...Object.keys(SOCKET_UNITS).filter(k => Object.hasOwn(p, k)).map(k => p[k]), ...(p.sensors || [])])
+        add(e.entity, e.attribute);
+    }
+  }
+  return keys.size;
+}
 export function supportsDraftWrite(document, caps) {
   const lights = lightPlacements(document);
   if (!document.requires.every(feature => feature === 'widget.light' || feature === 'widget.climate' ||
-      (feature !== CLIMATE_READBACK && !LIGHT_CAPABILITIES.includes(feature) && caps.features.includes(feature)))) return false;
+      APPLIANCES.some(k => feature === 'widget.' + k && supportsAppliance(k, caps)) ||
+      (feature !== CLIMATE_READBACK && feature !== APPLIANCE_READBACK && !LIGHT_CAPABILITIES.includes(feature) && caps.features.includes(feature)))) return false;
+  if (APPLIANCES.some(k => document.rooms.some(r => r.widgets.some(w => w.type === k)) !==
+      document.requires.includes('widget.' + k)) || !appliancePolicy(document, caps)) return false;
   const hasClimate = document.rooms.some(room => room.widgets.some(widget => widget.type === 'climate'));
   if (hasClimate !== document.requires.includes('widget.climate') || (hasClimate && !climatePolicy(document, caps))) return false;
   const requiresLight = document.requires.includes('widget.light');
@@ -247,7 +368,7 @@ function actionSettings(settings, caps) {
 function knownRoom(room, caps) {
   if (!['room', 'actions'].includes(room.kind || 'room') ||
       Object.keys(room).some(k => !['id', 'name', 'kind', 'groups', 'widgets'].includes(k)) ||
-      room.widgets.some(w => !editableAction(w, caps) && !editableReading(w, caps) && !editableLight(w, caps))) fail('opaque_room');
+      room.widgets.some(w => !editableAction(w, caps) && !editableReading(w, caps) && !editableLight(w, caps) && !editableAppliance(w, caps))) fail('opaque_room');
   knownGroups(room, caps);
   if (room.kind === 'actions' && (Object.keys(room.groups).length || room.widgets.some(w => w.type !== 'action'))) fail('opaque_room');
 }
@@ -264,6 +385,10 @@ export function roomPlan(document, room, caps) {
   const keys = ['sensor_group_columns', 'sensor_group_height', 'entity_card_height', 'sensor_icon_size',
     'sensor_value_gap', 'normal_text_height', 'small_text_height', 'control_gap', 'sensor_group_padding'];
   if (room.widgets.some(widget => widget.type === 'climate')) keys.push('climate_card_height');
+  if (room.widgets.some(widget => widget.type === 'humidifier')) {
+    keys.push('humidifier_card_height', 'humidifier_mode_columns', 'device_card_control_height', 'humidifier_row_gap');
+    if (s.humidifier_mode_columns < 1 || s.humidifier_mode_columns > 4) fail('geometry');
+  }
   if (keys.some(k => !Number.isInteger(s[k]) || s[k] < 0 || s[k] > 4096) ||
       s.sensor_group_columns < 1 || s.sensor_group_columns > 6) fail('geometry');
   const heights = [], consumed = new Set();
@@ -287,6 +412,11 @@ export function roomPlan(document, room, caps) {
       while (count < s.light_tile_columns && compact(room.widgets[i + count])) count++;
       for (let offset = 1; offset < count; offset++) consumed.add(i + offset);
       heights.push(s.light_card_height);
+    } else if (widget.type === 'humidifier') {
+      const h = widget.settings.humidifier || {};
+      const quick = h.card_modes?.length ?? h.modes?.length ?? 0;
+      heights.push(s.humidifier_card_height + Math.floor(quick / s.humidifier_mode_columns) *
+        (s.device_card_control_height + s.humidifier_row_gap));
     } else heights.push(widget.type === 'climate' ? s.climate_card_height : s.entity_card_height);
   }
   return {available, height:heights.reduce((n, h) => n + h, 0) + Math.max(0, heights.length - 1) * s.card_gap, pages:1, capacity};
@@ -309,7 +439,7 @@ export function assertDraftBudget(doc, caps) {
   }
   if (pages > caps.limits.room_pages) fail('page_limit');
   if (doc.rooms.every(r => editableRoom(r, caps)) && Number.isInteger(caps.limits.entity_bindings) &&
-      new Set(doc.rooms.flatMap(r => r.widgets.map(w => w.settings.entity))).size > caps.limits.entity_bindings) fail('binding_limit');
+      nativeBindings(doc) > caps.limits.entity_bindings) fail('binding_limit');
   if (new TextEncoder().encode(JSON.stringify(doc)).length > caps.limits.document_bytes) fail('byte_limit');
 }
 
@@ -379,12 +509,17 @@ export function editDraft(document, operation, caps) {
     case 'delete_status':
     case 'move_climate':
     case 'delete_climate':
+    case 'move_humidifier':
+    case 'delete_humidifier':
+    case 'move_socket':
+    case 'delete_socket':
     case 'move_light':
     case 'delete_light': {
       const [verb, kind] = operation.type.split('_');
       const index = room.widgets.findIndex(w => w.id === operation.id);
       if (room.widgets[index]?.type !== kind ||
-          !(kind === 'light' ? editableLight(room.widgets[index], caps) : editableReading(room.widgets[index], caps))) fail('opaque_sensor');
+          !(kind === 'light' ? editableLight(room.widgets[index], caps) : APPLIANCES.includes(kind) ?
+            editableAppliance(room.widgets[index], caps) : editableReading(room.widgets[index], caps))) fail('opaque_sensor');
       knownRoom(room, caps);
       const group = room.widgets[index].settings.group;
       if (verb === 'move') move(room.widgets, index, index + operation.offset);
@@ -417,12 +552,17 @@ export function editDraft(document, operation, caps) {
     }
     case 'put_sensor':
     case 'put_status':
+    case 'put_humidifier':
+    case 'put_socket':
     case 'put_climate': {
       const kind = operation.type.slice(4);
-      readingSettings(operation.settings, caps, kind);
+      const appliance = APPLIANCES.includes(kind);
+      if (appliance) applianceSettings(operation.settings, kind, caps);
+      else readingSettings(operation.settings, caps, kind);
       knownRoom(room, caps);
       const previous = operation.previous ? room.widgets.find(w => w.id === operation.previous) : null;
-      if (operation.previous && (previous?.type !== kind || !editableReading(previous, caps))) fail('opaque_sensor');
+      if (operation.previous && (previous?.type !== kind || !(appliance ?
+          editableAppliance(previous, caps) : editableReading(previous, caps)))) fail('opaque_sensor');
       const target = doc.rooms.find(r => r.id === operation.target);
       if (!target) fail('missing');
       knownRoom(target, caps);
@@ -446,6 +586,7 @@ export function editDraft(document, operation, caps) {
       const widget = {id, type:kind, settings:structuredClone(operation.settings)};
       if (previous && target === room) target.widgets.splice(oldIndex, 0, widget); else target.widgets.push(widget);
       if (kind === 'climate' && !climatePolicy(doc, caps)) fail('climate_unit');
+      if (appliance && !appliancePolicy(doc, caps)) fail('appliance_limit');
       break;
     }
     default: fail('operation');

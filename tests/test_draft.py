@@ -59,6 +59,46 @@ class SensorDraftTests(unittest.TestCase):
         self.caps["features"].remove("climate-json-readback.v1")
         self.assertFalse(self.run_edits(document=doc)["writable"])
 
+    def test_appliances_preserve_profiles_and_match_flash_geometry_and_budget(self):
+        add_hum = {"type":"put_humidifier", "room":"room", "target":"room", "id":"humidifier",
+                   "settings":{"entity":"humidifier.test", "name":"Humidifier", "humidifier":{
+                       "modes":[{"label":m, "value":m} for m in ("Auto", "Low", "Mid", "High")],
+                       "water_entity":"sensor.tank", "water_attribute":"level"}}}
+        add_plug = {"type":"put_socket", "room":"room", "target":"room", "id":"plug",
+                    "settings":{"entity":"switch.plug", "name":"Plug", "widget":"socket", "socket":{
+                        "power":{"entity":"sensor.power", "kind":"numeric", "name":"Power", "scale":"1",
+                                 "precision":1, "unit":"W"}}}}
+        self.assertEqual(self.run_edits(add_hum, add_plug)["errors"], ["capability", "capability"])
+        caps = deepcopy(self.caps)
+        caps["features"].append("appliance-json-readback.v1")
+        caps["validation"]["json_appliances"] = {"max_humidifiers":2, "max_sockets":1}
+        light = {"type":"put_light", "room":"room", "target":"room", "id":"lamp", "name":"Lamp",
+                 "source":{"entity":"light.lamp", "light_type":"dimmer"}}
+        caps["features"].append("light-json-sources.v1")
+        caps["validation"]["json_lights"] = {"profiles":["dimmer"], "max_sources":2, "min_kelvin":1000, "max_kelvin":40000}
+        caps["limits"].update(widgets=32, entity_bindings=32, subscriptions=32)
+        report = self.run_edits(add_hum, add_plug, light, self.sensor("power", "sensor.power"), caps=caps)
+        self.assertEqual(report["errors"], [])
+        doc = report["document"]
+        check = validate_document(doc)
+        self.assertEqual(report["plans"][0]["height"], check["room_content_height"]["room"])
+        self.assertEqual(check["flash_bindings"], 11)
+        self.assertTrue(report["writable"])
+        self.assertFalse(self.run_edits(document=doc)["writable"])
+        repeats = self.run_edits({**add_plug, "target":"empty"}, document=doc, caps=caps)
+        self.assertEqual(repeats["errors"], [])
+        caps["limits"]["entity_bindings"] = 11
+        self.assertEqual(self.run_edits(self.sensor("extra", "sensor.extra"), document=doc, caps=caps)["errors"], ["binding_limit"])
+        second = deepcopy(add_plug)
+        second["settings"]["entity"] = "switch.other"
+        second["target"] = "empty"
+        self.assertEqual(self.run_edits(second, document=doc, caps=caps)["errors"], ["appliance_limit"])
+        broken = deepcopy(add_plug)
+        broken["settings"]["socket"]["power"]["scale"] = 1
+        self.assertEqual(self.run_edits(broken, caps=caps)["errors"], ["appliance_fields"])
+        removed = self.run_edits({"type":"delete_socket", "room":"room", "id":"plug"}, document=doc, caps=caps)
+        self.assertNotIn("widget.socket", removed["document"]["requires"])
+
     def test_light_uses_only_negotiated_profile_and_counts_as_a_compact_tile(self):
         add = {"type":"put_light", "room":"room", "target":"room", "id":"known_light", "name":"Corner Light"}
         self.assertEqual(self.run_edits(add)["errors"], ["capability"])
